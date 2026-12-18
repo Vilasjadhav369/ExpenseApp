@@ -1,0 +1,469 @@
+package com.example.ui.people
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Handshake
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.domain.LedgerEntryType
+import com.example.domain.MoneyFormatter
+import com.example.domain.PaymentDateTimeUtils
+import com.example.ui.components.LedgerCard
+import com.example.ui.components.LedgerDateFormatter
+import com.example.ui.components.LedgerEmptyState
+import com.example.ui.components.PaymentDateTimeRow
+import com.example.ui.components.StatusPill
+import com.example.ui.theme.LocalLedgerColors
+import com.example.ui.theme.MoneyCaptionStyle
+import com.example.ui.theme.MoneyHeroStyle
+import com.example.ui.theme.MoneyRowStyle
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+private enum class LedgerDialogMode {
+    NONE, LENT, BORROWED, SETTLE
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PersonDetailScreen(
+    state: PersonDetailUiState,
+    onBack: () -> Unit,
+    onAddLent: (Long, String, Long, Long?) -> Unit,
+    onAddBorrowed: (Long, String, Long, Long?) -> Unit,
+    onSettleUp: (Long, String, Long) -> Unit,
+    onDeleteEntry: (Long) -> Unit,
+    onRestoreEntry: (Long) -> Unit
+) {
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val ledgerColors = LocalLedgerColors.current
+    var dialogMode by remember { mutableStateOf(LedgerDialogMode.NONE) }
+
+    if (dialogMode != LedgerDialogMode.NONE) {
+        LedgerAmountDialog(
+            mode = dialogMode,
+            currentBalancePaise = state.currentBalancePaise,
+            onDismiss = { dialogMode = LedgerDialogMode.NONE },
+            onConfirm = { amountPaise, note, timestampMillis, dueDateMillis ->
+                when (dialogMode) {
+                    LedgerDialogMode.LENT -> onAddLent(amountPaise, note, timestampMillis, dueDateMillis)
+                    LedgerDialogMode.BORROWED -> onAddBorrowed(amountPaise, note, timestampMillis, dueDateMillis)
+                    LedgerDialogMode.SETTLE -> onSettleUp(amountPaise, note, timestampMillis)
+                    LedgerDialogMode.NONE -> Unit
+                }
+                dialogMode = LedgerDialogMode.NONE
+            }
+        )
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = { Text(state.person?.name ?: "Ledger") },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("person_detail_back")) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        }
+    ) { innerPadding ->
+        val balance = state.currentBalancePaise
+        val balanceColor = when {
+            balance > 0L -> ledgerColors.owesMe
+            balance < 0L -> ledgerColors.iOwe
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        val balanceStatus = when {
+            balance > 0L -> "${state.person?.name ?: "They"} owes you"
+            balance < 0L -> "You owe ${state.person?.name ?: "them"}"
+            else -> "All settled up"
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Hero Balance Card
+                item(key = "balance_hero") {
+                    LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = balanceStatus,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = balanceColor
+                            )
+                            Text(
+                                text = MoneyFormatter.formatPaise(abs(balance)),
+                                style = MoneyHeroStyle,
+                                color = balanceColor,
+                                modifier = Modifier.testTag("person_detail_balance")
+                            )
+                            Text(
+                                text = "Lent & borrowed entries never count toward monthly budgets.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // Action Buttons Row
+                item(key = "ledger_actions") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { dialogMode = LedgerDialogMode.LENT },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("person_lent_button")
+                        ) {
+                            Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text("Lent")
+                        }
+                        FilledTonalButton(
+                            onClick = { dialogMode = LedgerDialogMode.BORROWED },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("person_borrowed_button")
+                        ) {
+                            Icon(Icons.Rounded.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text("Borrowed")
+                        }
+                        Button(
+                            onClick = { dialogMode = LedgerDialogMode.SETTLE },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("person_settle_button")
+                        ) {
+                            Icon(Icons.Rounded.Handshake, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text("Settle")
+                        }
+                    }
+                }
+
+                if (state.history.isEmpty()) {
+                    item(key = "history_empty") {
+                        LedgerEmptyState(
+                            icon = Icons.Rounded.ReceiptLong,
+                            title = "No Ledger Entries",
+                            subtitle = "Record money lent, borrowed, or split an expense with ${state.person?.name ?: "this person"}."
+                        )
+                    }
+                } else {
+                    item(key = "history_header") {
+                        Text(
+                            text = "Ledger History",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    items(state.history, key = { it.record.id }) { item ->
+                        val rec = item.record
+                        val isPositive = rec.amountPaise >= 0L
+                        val entryColor = if (isPositive) ledgerColors.owesMe else ledgerColors.iOwe
+                        val typeLabel = when (rec.entryType) {
+                            LedgerEntryType.LENT -> "Lent"
+                            LedgerEntryType.BORROWED -> "Borrowed"
+                            LedgerEntryType.SHARED_EXPENSE -> "Shared Bill"
+                            LedgerEntryType.SETTLEMENT -> "Settlement"
+                        }
+
+                        LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        StatusPill(
+                                            text = typeLabel,
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = LedgerDateFormatter.formatDateTime12h(rec.timestampMillis),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (rec.note.isNotBlank()) {
+                                        Text(
+                                            text = rec.note,
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                    if (rec.dueDateMillis != null) {
+                                        Text(
+                                            text = "Due: ${LedgerDateFormatter.formatShortDate(rec.dueDateMillis)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.tertiary
+                                        )
+                                    }
+                                }
+
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = MoneyFormatter.formatPaise(rec.amountPaise, showSign = true),
+                                        style = MoneyRowStyle,
+                                        color = entryColor
+                                    )
+                                    Text(
+                                        text = "Bal: ${MoneyFormatter.formatPaise(item.runningBalancePaise, showSign = true)}",
+                                        style = MoneyCaptionStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                if (rec.sourceTransactionId == null) {
+                                    IconButton(
+                                        onClick = {
+                                            onDeleteEntry(rec.id)
+                                            scope.launch {
+                                                val res = snackbarHostState.showSnackbar(
+                                                    message = "$typeLabel entry deleted",
+                                                    actionLabel = "Undo",
+                                                    duration = SnackbarDuration.Short
+                                                )
+                                                if (res == SnackbarResult.ActionPerformed) {
+                                                    onRestoreEntry(rec.id)
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Delete ledger entry",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LedgerAmountDialog(
+    mode: LedgerDialogMode,
+    currentBalancePaise: Long,
+    onDismiss: () -> Unit,
+    onConfirm: (Long, String, Long, Long?) -> Unit
+) {
+    val defaultAmount = if (mode == LedgerDialogMode.SETTLE && currentBalancePaise != 0L) {
+        MoneyFormatter.paiseToEditableString(abs(currentBalancePaise))
+    } else ""
+
+    var amountText by remember(mode) { mutableStateOf(defaultAmount) }
+    var noteText by remember(mode) { mutableStateOf("") }
+    var paymentTimestampMillis by remember(mode) { mutableStateOf(System.currentTimeMillis()) }
+    var dueDateMillis by remember(mode) { mutableStateOf<Long?>(null) }
+    var showDueDatePicker by remember { mutableStateOf(false) }
+
+    if (showDueDatePicker) {
+        val initialDueUtc = PaymentDateTimeUtils.localDateToUtcMidnightMillis(
+            dueDateMillis ?: System.currentTimeMillis()
+        )
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialDueUtc)
+        DatePickerDialog(
+            onDismissRequest = { showDueDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { utc ->
+                        dueDateMillis = PaymentDateTimeUtils.mergeUtcDatePreservingLocalTime(
+                            currentMillis = dueDateMillis ?: System.currentTimeMillis(),
+                            selectedUtcDateMillis = utc
+                        )
+                    }
+                    showDueDatePicker = false
+                }) { Text("Set") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDueDatePicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+
+    val title = when (mode) {
+        LedgerDialogMode.LENT -> "Record Money Lent"
+        LedgerDialogMode.BORROWED -> "Record Money Borrowed"
+        LedgerDialogMode.SETTLE -> "Settle Up"
+        LedgerDialogMode.NONE -> ""
+    }
+
+    val parsedPaise = MoneyFormatter.parseRupeeInputToPaise(amountText) ?: 0L
+    val overpayHint = if (mode == LedgerDialogMode.SETTLE && currentBalancePaise != 0L && parsedPaise > abs(currentBalancePaise)) {
+        val excess = parsedPaise - abs(currentBalancePaise)
+        "Overpayment of ${MoneyFormatter.formatPaise(excess)} will flip the remaining balance."
+    } else null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Amount (INR)") },
+                    prefix = { Text("₹") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ledger_dialog_amount")
+                )
+                if (overpayHint != null) {
+                    Text(
+                        text = overpayHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                }
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    label = { Text("Note (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                PaymentDateTimeRow(
+                    timestampMillis = paymentTimestampMillis,
+                    onDateSelectedUtcMillis = { utc ->
+                        paymentTimestampMillis = PaymentDateTimeUtils.mergeUtcDatePreservingLocalTime(
+                            currentMillis = paymentTimestampMillis,
+                            selectedUtcDateMillis = utc
+                        )
+                    },
+                    onTimeSelected = { hour24, minute ->
+                        paymentTimestampMillis = PaymentDateTimeUtils.mergeLocalTimePreservingDate(
+                            currentMillis = paymentTimestampMillis,
+                            hour24 = hour24,
+                            minute = minute
+                        )
+                    },
+                    label = "Payment Date & Time",
+                    testTagPrefix = "ledger_dialog"
+                )
+                if (mode == LedgerDialogMode.LENT || mode == LedgerDialogMode.BORROWED) {
+                    OutlinedButton(
+                        onClick = { showDueDatePicker = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(
+                            dueDateMillis?.let { "Return Due: ${LedgerDateFormatter.formatShortDate(it)}" }
+                                ?: "Optional Return Due Date"
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = parsedPaise > 0L,
+                onClick = { onConfirm(parsedPaise, noteText.trim(), paymentTimestampMillis, dueDateMillis) },
+                modifier = Modifier.testTag("ledger_dialog_save")
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}

@@ -1,0 +1,6 @@
+{
+  "name": "RupeeLedger",
+  "description": "Offline-first personal expense tracker, shared-bill splitter, people IOU ledger, and monthly budget manager in Indian Rupees with PIN/biometric lock and AES-GCM encrypted backups.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,91 @@
+<resources>
+    <string name="app_name">RupeeLedger</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_expenses">Expenses</string>
+    <string name="nav_people">People</string>
+    <string name="nav_budgets">Budgets</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Security / PIN -->
+    <string name="pin_setup_title">Create your PIN</string>
+    <string name="pin_setup_subtitle">Choose a 4 to 6 digit PIN to protect your financial ledger.</string>
+    <string name="pin_confirm_title">Confirm your PIN</string>
+    <string name="pin_confirm_subtitle">Re-enter your PIN to confirm.</string>
+    <string name="pin_mismatch_error">PINs did not match. Please try again.</string>
+    <string name="pin_unlock_title">Unlock RupeeLedger</string>
+    <string name="pin_unlock_subtitle">Enter your PIN or use biometrics to continue.</string>
+    <string name="pin_wrong_error">Incorrect PIN. %1$d attempts left before cooldown.</string>
+    <string name="pin_lockout_message">Too many incorrect attempts. Try again in %1$ds.</string>
+    <string name="pin_use_biometric">Use Biometrics</string>
+    <string name="pin_use_recovery">Use Recovery Code</string>
+    <string name="recovery_title">Save your recovery code</string>
+    <string name="recovery_subtitle">This code is shown only once. Store it safely to reset your PIN if you ever forget it.</string>
+    <string name="recovery_copy">Copy Code</string>
+    <string name="recovery_copied">Recovery code copied</string>
+    <string name="recovery_confirm_checkbox">I have saved this recovery code somewhere safe</string>
+    <string name="recovery_continue">Continue to RupeeLedger</string>
+    <string name="recovery_verify_title">Recover Access</string>
+    <string name="recovery_verify_subtitle">Enter your one-time recovery code to set a new PIN.</string>
+    <string name="recovery_invalid_error">Invalid recovery code. Please check and try again.</string>
+
+    <!-- Home Dashboard -->
+    <string name="home_spent_this_month">My Spend This Month</string>
+    <string name="home_recent_transactions">Recent Expenses</string>
+    <string name="home_category_breakdown">Spending by Category</string>
+    <string name="home_quick_add">Add Expense</string>
+    <string name="home_view_all">View All</string>
+    <string name="home_no_budget_set">No overall monthly budget set yet</string>
+    <string name="home_set_budget_cta">Set Budget</string>
+    <string name="home_empty_expenses">No expenses logged this month yet. Tap + to log one in seconds.</string>
+
+    <!-- Expenses -->
+    <string name="expense_add_title">Add Expense</string>
+    <string name="expense_edit_title">Edit Expense</string>
+    <string name="expense_save">Save Expense</string>
+    <string name="expense_note_hint">Add a short note (optional)</string>
+    <string name="expense_search_hint">Search notes, categories, or payment…</string>
+    <string name="expense_deleted_undo">Expense deleted</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_done">Done</string>
+    <string name="manage_categories">Manage Categories</string>
+
+    <!-- People & Ledger -->
+    <string name="people_title">People &amp; Ledger</string>
+    <string name="people_owes_you">Owed to You</string>
+    <string name="people_you_owe">You Owe</string>
+    <string name="people_settled">Settled up</string>
+    <string name="people_add">Add Person</string>
+    <string name="people_lent">Record Lent</string>
+    <string name="people_borrowed">Record Borrowed</string>
+    <string name="people_settle_up">Settle Up</string>
+    <string name="people_empty">Add friends or family to track money lent, borrowed, and shared bills.</string>
+
+    <!-- Budgets & Reports -->
+    <string name="budgets_tab">Budgets</string>
+    <string name="reports_tab">Reports</string>
+    <string name="budget_overall">Overall Monthly Budget</string>
+    <string name="budget_category_section">Category Budgets</string>
+    <string name="budget_warning_badge">Approaching Limit</string>
+    <string name="budget_over_badge">Over Budget</string>
+    <string name="reports_six_month_trend">6-Month Spending Trend</string>
+
+    <!-- Settings & Backup -->
+    <string name="settings_title">Settings &amp; Backup</string>
+    <string name="settings_security">Security</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_backup">Encrypted Backup &amp; Export</string>
+    <string name="settings_change_pin">Change PIN</string>
+    <string name="settings_regenerate_recovery">Regenerate Recovery Code</string>
+    <string name="settings_biometric_lock">Biometric Unlock</string>
+    <string name="settings_auto_lock_delay">Auto-Lock Delay</string>
+    <string name="settings_theme">App Theme</string>
+    <string name="settings_export_backup">Export Encrypted Backup</string>
+    <string name="settings_import_backup">Restore Encrypted Backup</string>
+    <string name="settings_export_csv">Export Transactions CSV</string>
+    <string name="settings_auto_backup">Weekly Auto-Backup (SAF)</string>
+</resources>
