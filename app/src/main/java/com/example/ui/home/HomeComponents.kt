@@ -86,6 +86,7 @@ import com.example.ui.theme.LocalLedgerColors
 import com.example.ui.theme.MoneyCaptionStyle
 import com.example.ui.theme.MoneyHeroStyle
 import com.example.ui.theme.MoneyRowStyle
+import com.example.data.repository.AutoBackupRunStatus
 import dev.chrisbanes.haze.HazeState
 import kotlin.math.roundToLong
 import kotlin.random.Random
@@ -102,7 +103,10 @@ fun HomeHeroCard(
     onOpenMoneyReceived: () -> Unit,
     onOpenBudgets: () -> Unit,
     modifier: Modifier = Modifier,
-    hazeState: HazeState? = null
+    hazeState: HazeState? = null,
+    backupStatusLabel: String? = null,
+    backupStatusAttention: Boolean = false,
+    onOpenBackupSettings: () -> Unit = {}
 ) {
     val ledgerColors = LocalLedgerColors.current
     val overall = summary?.overallBudget
@@ -245,6 +249,31 @@ fun HomeHeroCard(
                         text = selectedMonth.displayTitle(),
                         style = MaterialTheme.typography.labelSmall,
                         color = ledgerColors.heroText,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (backupStatusLabel != null) {
+                Surface(
+                    onClick = onOpenBackupSettings,
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (backupStatusAttention) {
+                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.90f)
+                    } else {
+                        ledgerColors.heroGlassSurface
+                    },
+                    border = BorderStroke(1.dp, ledgerColors.heroGlassBorder),
+                    modifier = Modifier.testTag("home_backup_status_pill")
+                ) {
+                    Text(
+                        text = backupStatusLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (backupStatusAttention) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            ledgerColors.heroPositive
+                        },
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -829,7 +858,7 @@ fun CompactTransactionRow(
             )
             if (tx.isShared && tx.totalAmountPaise != tx.mySharePaise) {
                 Text(
-                    text = "of ${MoneyFormatter.formatPaise(tx.totalAmountPaise, trimZeroPaise = true)}",
+                    text = "Your share · Paid ${MoneyFormatter.formatPaise(tx.totalAmountPaise, trimZeroPaise = true)}",
                     style = MoneyCaptionStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

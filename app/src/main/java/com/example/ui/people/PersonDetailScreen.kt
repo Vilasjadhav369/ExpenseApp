@@ -1,5 +1,7 @@
 package com.example.ui.people
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import android.content.Intent
 import androidx.compose.material.icons.Icons
@@ -32,6 +35,7 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.db.AccountEntity
 import com.example.domain.LedgerEntryType
 import com.example.domain.MoneyFormatter
 import com.example.domain.PaymentDateTimeUtils
@@ -82,28 +87,49 @@ private enum class LedgerDialogMode {
 fun PersonDetailScreen(
     state: PersonDetailUiState,
     onBack: () -> Unit,
-    onAddLent: (Long, String, Long, Long?) -> Unit,
-    onAddBorrowed: (Long, String, Long, Long?) -> Unit,
-    onSettleUp: (Long, String, Long) -> Unit,
+    onAddLent: (Long, String, Long, Long?, Long?) -> Unit,
+    onAddBorrowed: (Long, String, Long, Long?, Long?) -> Unit,
+    onSettleUp: (Long, String, Long, Long?) -> Unit,
     onDeleteEntry: (Long) -> Unit,
-    onRestoreEntry: (Long) -> Unit
+    onRestoreEntry: (Long) -> Unit,
+    onAssignEntryAccount: (Long, Long?) -> Unit = { _, _ -> }
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val ledgerColors = LocalLedgerColors.current
     val context = LocalContext.current
     var dialogMode by remember { mutableStateOf(LedgerDialogMode.NONE) }
+    var assignEntryId by remember { mutableStateOf<Long?>(null) }
+
+    val accountNamesById = remember(state.accounts) {
+        state.accounts.associate { it.id to it.name }
+    }
+
+    if (assignEntryId != null) {
+        val targetId = assignEntryId!!
+        val currentAccId = state.entryAccountIds[targetId]
+        AssignWalletDialog(
+            accounts = state.accounts,
+            currentAccountId = currentAccId,
+            onDismiss = { assignEntryId = null },
+            onSelect = { chosenAccountId ->
+                onAssignEntryAccount(targetId, chosenAccountId)
+                assignEntryId = null
+            }
+        )
+    }
 
     if (dialogMode != LedgerDialogMode.NONE) {
         LedgerAmountDialog(
             mode = dialogMode,
             currentBalancePaise = state.currentBalancePaise,
+            accounts = state.accounts,
             onDismiss = { dialogMode = LedgerDialogMode.NONE },
-            onConfirm = { amountPaise, note, timestampMillis, dueDateMillis ->
+            onConfirm = { amountPaise, note, timestampMillis, dueDateMillis, accountId ->
                 when (dialogMode) {
-                    LedgerDialogMode.LENT -> onAddLent(amountPaise, note, timestampMillis, dueDateMillis)
-                    LedgerDialogMode.BORROWED -> onAddBorrowed(amountPaise, note, timestampMillis, dueDateMillis)
-                    LedgerDialogMode.SETTLE -> onSettleUp(amountPaise, note, timestampMillis)
+                    LedgerDialogMode.LENT -> onAddLent(amountPaise, note, timestampMillis, dueDateMillis, accountId)
+                    LedgerDialogMode.BORROWED -> onAddBorrowed(amountPaise, note, timestampMillis, dueDateMillis, accountId)
+                    LedgerDialogMode.SETTLE -> onSettleUp(amountPaise, note, timestampMillis, accountId)
                     LedgerDialogMode.NONE -> Unit
                 }
                 dialogMode = LedgerDialogMode.NONE
@@ -312,6 +338,30 @@ fun PersonDetailScreen(
                                             color = MaterialTheme.colorScheme.tertiary
                                         )
                                     }
+                                    if (rec.entryType != LedgerEntryType.SHARED_EXPENSE) {
+                                        val linkedAccountId = state.entryAccountIds[rec.id]
+                                        val linkedAccountName = linkedAccountId?.let { accountNamesById[it] }
+                                        Text(
+                                            text = linkedAccountName?.let { "Wallet: $it · not spend/income" }
+                                                ?: "Unassigned wallet · Tap to link",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (linkedAccountName != null) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.tertiary
+                                            },
+                                            modifier = Modifier
+                                                .clickable { assignEntryId = rec.id }
+                                                .padding(vertical = 2.dp)
+                                                .testTag("ledger_entry_wallet_${rec.id}")
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "From shared bill",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
 
                                 Column(horizontalAlignment = Alignment.End) {
@@ -365,8 +415,9 @@ fun PersonDetailScreen(
 private fun LedgerAmountDialog(
     mode: LedgerDialogMode,
     currentBalancePaise: Long,
+    accounts: List<AccountEntity>,
     onDismiss: () -> Unit,
-    onConfirm: (Long, String, Long, Long?) -> Unit
+    onConfirm: (Long, String, Long, Long?, Long?) -> Unit
 ) {
     val defaultAmount = if (mode == LedgerDialogMode.SETTLE && currentBalancePaise != 0L) {
         MoneyFormatter.paiseToEditableString(abs(currentBalancePaise))
@@ -376,6 +427,7 @@ private fun LedgerAmountDialog(
     var noteText by remember(mode) { mutableStateOf("") }
     var paymentTimestampMillis by remember(mode) { mutableStateOf(System.currentTimeMillis()) }
     var dueDateMillis by remember(mode) { mutableStateOf<Long?>(null) }
+    var selectedAccountId by remember(mode, accounts) { mutableStateOf(accounts.firstOrNull()?.id) }
     var showDueDatePicker by remember { mutableStateOf(false) }
 
     if (showDueDatePicker) {
@@ -440,6 +492,50 @@ private fun LedgerAmountDialog(
                         color = MaterialTheme.colorScheme.tertiary
                     )
                 }
+                if (accounts.isNotEmpty()) {
+                    val selectedWalletName = accounts.firstOrNull { it.id == selectedAccountId }?.name
+                    val directionText = when {
+                        selectedWalletName == null -> "No wallet linked · affects IOU balance only"
+                        mode == LedgerDialogMode.LENT -> "Pays out from $selectedWalletName (not spend)"
+                        mode == LedgerDialogMode.BORROWED -> "Received into $selectedWalletName (not income)"
+                        currentBalancePaise > 0L -> "Received into $selectedWalletName (repayment, not income)"
+                        currentBalancePaise < 0L -> "Pays out from $selectedWalletName (repayment, not spend)"
+                        else -> "Links to $selectedWalletName (IOU settlement)"
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "WALLET",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            accounts.forEach { account ->
+                                FilterChip(
+                                    selected = selectedAccountId == account.id,
+                                    onClick = { selectedAccountId = account.id },
+                                    label = { Text(account.name) },
+                                    modifier = Modifier.testTag("ledger_wallet_chip_${account.id}")
+                                )
+                            }
+                            FilterChip(
+                                selected = selectedAccountId == null,
+                                onClick = { selectedAccountId = null },
+                                label = { Text("No wallet") },
+                                modifier = Modifier.testTag("ledger_wallet_chip_none")
+                            )
+                        }
+                        Text(
+                            text = directionText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = { noteText = it },
@@ -483,12 +579,62 @@ private fun LedgerAmountDialog(
         confirmButton = {
             Button(
                 enabled = parsedPaise > 0L,
-                onClick = { onConfirm(parsedPaise, noteText.trim(), paymentTimestampMillis, dueDateMillis) },
+                onClick = {
+                    onConfirm(
+                        parsedPaise,
+                        noteText.trim(),
+                        paymentTimestampMillis,
+                        dueDateMillis,
+                        selectedAccountId
+                    )
+                },
                 modifier = Modifier.testTag("ledger_dialog_save")
             ) {
                 Text("Save")
             }
         },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun AssignWalletDialog(
+    accounts: List<AccountEntity>,
+    currentAccountId: Long?,
+    onDismiss: () -> Unit,
+    onSelect: (Long?) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Link wallet") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Choose which wallet this entry used. Historical entries stay unassigned until you confirm.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                accounts.forEach { account ->
+                    OutlinedButton(
+                        onClick = { onSelect(account.id) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("assign_wallet_${account.id}")
+                    ) {
+                        Text(if (currentAccountId == account.id) "${account.name} (Current)" else account.name)
+                    }
+                }
+                TextButton(
+                    onClick = { onSelect(null) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Keep unassigned")
+                }
+            }
+        },
+        confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }

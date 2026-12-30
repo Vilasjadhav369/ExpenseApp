@@ -263,6 +263,9 @@ interface LedgerDao {
     @Query("DELETE FROM ledger_entries WHERE sourceTransactionId = :transactionId")
     suspend fun hardDeleteBySourceTransaction(transactionId: Long)
 
+    @Query("UPDATE ledger_entries SET accountId = :accountId WHERE id = :id")
+    suspend fun assignAccount(id: Long, accountId: Long?)
+
     @Query("DELETE FROM ledger_entries")
     suspend fun deleteAll()
 }

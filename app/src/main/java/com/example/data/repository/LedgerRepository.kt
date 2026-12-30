@@ -75,6 +75,16 @@ class LedgerRepository(
     private val moneyReceivedDao = db.moneyReceivedDao()
     private val recurringRuleDao = db.recurringRuleDao()
 
+    @Volatile
+    var onDataCommitted: (() -> Unit)? = null
+
+    private fun notifyDataCommitted() {
+        onDataCommitted?.invoke()
+    }
+
+    fun observeAllActiveLedgerEntries(): Flow<List<LedgerEntryEntity>> =
+        ledgerDao.observeAllActiveEntries()
+
     fun observeActiveCategories(): Flow<List<CategoryEntity>> = categoryDao.observeActiveCategories()
     fun observeAllCategories(): Flow<List<CategoryEntity>> = categoryDao.observeAllCategories()
     fun observeActiveAccounts(): Flow<List<AccountEntity>> = accountDao.observeActiveAccounts()
@@ -111,7 +121,7 @@ class LedgerRepository(
     ): Long {
         val cleanName = name.trim()
         require(cleanName.isNotEmpty()) { "Wallet name cannot be empty." }
-        return accountDao.insert(
+        val id = accountDao.insert(
             AccountEntity(
                 name = cleanName,
                 type = type,
@@ -123,16 +133,20 @@ class LedgerRepository(
                 sortOrder = 50
             )
         )
+        notifyDataCommitted()
+        return id
     }
 
     suspend fun updateAccount(account: AccountEntity) {
         val cleanName = account.name.trim()
         require(cleanName.isNotEmpty()) { "Wallet name cannot be empty." }
         accountDao.update(account.copy(name = cleanName))
+        notifyDataCommitted()
     }
 
     suspend fun archiveAccount(accountId: Long, archived: Boolean) {
         accountDao.setArchived(accountId, archived)
+        notifyDataCommitted()
     }
 
     suspend fun saveTransfer(
@@ -144,7 +158,7 @@ class LedgerRepository(
     ): Long {
         require(fromAccountId != toAccountId) { "Choose two different wallets for a transfer." }
         require(amountPaise > 0L) { "Transfer amount must be greater than zero." }
-        return db.withTransaction {
+        val id = db.withTransaction {
             val from = accountDao.getById(fromAccountId)
             val to = accountDao.getById(toAccountId)
             require(from != null && to != null) { "Selected wallet no longer exists." }
@@ -159,14 +173,18 @@ class LedgerRepository(
                 )
             )
         }
+        notifyDataCommitted()
+        return id
     }
 
     suspend fun softDeleteTransfer(transferId: Long) {
         accountTransferDao.softDelete(transferId, System.currentTimeMillis())
+        notifyDataCommitted()
     }
 
     suspend fun restoreTransfer(transferId: Long) {
         accountTransferDao.restore(transferId, System.currentTimeMillis())
+        notifyDataCommitted()
     }
 
     // --- Savings Goals ---
@@ -193,12 +211,14 @@ class LedgerRepository(
             colorArgb = colorArgb,
             isCompleted = completed
         )
-        return if (entity.id > 0L) {
+        val id = if (entity.id > 0L) {
             savingsGoalDao.update(entity)
             entity.id
         } else {
             savingsGoalDao.insert(entity)
         }
+        notifyDataCommitted()
+        return id
     }
 
     suspend fun contributeSavingsGoal(goalId: Long, deltaPaise: Long) {
@@ -212,10 +232,12 @@ class LedgerRepository(
                 )
             )
         }
+        notifyDataCommitted()
     }
 
     suspend fun deleteSavingsGoal(goalId: Long) {
         savingsGoalDao.deleteById(goalId)
+        notifyDataCommitted()
     }
 
     suspend fun getDataHealthStats(): DataHealthStats = db.withTransaction {
@@ -290,10 +312,11 @@ class LedgerRepository(
         amountPaise: Long,
         note: String,
         timestampMillis: Long = System.currentTimeMillis(),
-        dueDateMillis: Long? = null
+        dueDateMillis: Long? = null,
+        accountId: Long? = null
     ): Long {
         val signed = LedgerService.lentSignedAmount(amountPaise)
-        return ledgerDao.insert(
+        val id = ledgerDao.insert(
             LedgerEntryEntity(
                 personId = personId,
                 amountPaise = signed,
@@ -301,9 +324,12 @@ class LedgerRepository(
                 sourceTransactionId = null,
                 timestampMillis = timestampMillis,
                 dueDateMillis = dueDateMillis,
-                note = note.trim()
+                note = note.trim(),
+                accountId = accountId
             )
         )
+        notifyDataCommitted()
+        return id
     }
 
     suspend fun addBorrowedEntry(
@@ -311,10 +337,11 @@ class LedgerRepository(
         amountPaise: Long,
         note: String,
         timestampMillis: Long = System.currentTimeMillis(),
-        dueDateMillis: Long? = null
+        dueDateMillis: Long? = null,
+        accountId: Long? = null
     ): Long {
         val signed = LedgerService.borrowedSignedAmount(amountPaise)
-        return ledgerDao.insert(
+        val id = ledgerDao.insert(
             LedgerEntryEntity(
                 personId = personId,
                 amountPaise = signed,
@@ -322,18 +349,22 @@ class LedgerRepository(
                 sourceTransactionId = null,
                 timestampMillis = timestampMillis,
                 dueDateMillis = dueDateMillis,
-                note = note.trim()
+                note = note.trim(),
+                accountId = accountId
             )
         )
+        notifyDataCommitted()
+        return id
     }
 
     suspend fun settleUp(
         personId: Long,
         settleAmountPaise: Long,
         note: String,
-        timestampMillis: Long = System.currentTimeMillis()
+        timestampMillis: Long = System.currentTimeMillis(),
+        accountId: Long? = null
     ): Long {
-        return db.withTransaction {
+        val id = db.withTransaction {
             val currentBalance = ledgerDao.getPersonBalanceSync(personId)
             val signedDelta = LedgerService.settlementSignedAmount(
                 currentBalancePaise = currentBalance,
@@ -346,18 +377,28 @@ class LedgerRepository(
                     entryType = LedgerEntryType.SETTLEMENT.name,
                     sourceTransactionId = null,
                     timestampMillis = timestampMillis,
-                    note = note.trim().ifEmpty { "Settlement" }
+                    note = note.trim().ifEmpty { "Settlement" },
+                    accountId = accountId
                 )
             )
         }
+        notifyDataCommitted()
+        return id
+    }
+
+    suspend fun assignLedgerEntryAccount(entryId: Long, accountId: Long?) {
+        ledgerDao.assignAccount(entryId, accountId)
+        notifyDataCommitted()
     }
 
     suspend fun softDeleteLedgerEntry(entryId: Long) {
         ledgerDao.softDeleteById(entryId)
+        notifyDataCommitted()
     }
 
     suspend fun restoreLedgerEntry(entryId: Long) {
         ledgerDao.restoreById(entryId)
+        notifyDataCommitted()
     }
 
     suspend fun getPersonBalanceSync(personId: Long): Long = ledgerDao.getPersonBalanceSync(personId)
@@ -382,8 +423,9 @@ class LedgerRepository(
     ): Long {
         require(amountPaise > 0L) { "Expense amount must be greater than zero." }
         val now = System.currentTimeMillis()
-        return db.withTransaction {
-            val resolvedAccountId = accountId ?: resolveAccountIdSync(paymentMethod)
+        val committedId = db.withTransaction {
+            val existingTx = existingId?.takeIf { it > 0L }?.let { transactionDao.getById(it) }
+            val resolvedAccountId = accountId ?: existingTx?.accountId ?: resolveAccountIdSync(paymentMethod)
             val txId = if (existingId != null && existingId > 0L) {
                 val updated = TransactionEntity(
                     id = existingId,
@@ -426,6 +468,8 @@ class LedgerRepository(
             }
             txId
         }
+        notifyDataCommitted()
+        return committedId
     }
 
     /**
@@ -454,8 +498,9 @@ class LedgerRepository(
         val now = System.currentTimeMillis()
         val cleanNote = note.trim()
 
-        return db.withTransaction {
-            val resolvedAccountId = accountId ?: resolveAccountIdSync(paymentMethod)
+        val committedId = db.withTransaction {
+            val existingTx = existingId?.takeIf { it > 0L }?.let { transactionDao.getById(it) }
+            val resolvedAccountId = accountId ?: existingTx?.accountId ?: resolveAccountIdSync(paymentMethod)
             val txId = if (existingId != null && existingId > 0L) {
                 transactionDao.update(
                     TransactionEntity(
@@ -515,7 +560,8 @@ class LedgerRepository(
                             entryType = LedgerEntryType.SHARED_EXPENSE.name,
                             sourceTransactionId = txId,
                             timestampMillis = timestampMillis,
-                            note = cleanNote.ifEmpty { "Shared expense" }
+                            note = cleanNote.ifEmpty { "Shared expense" },
+                            accountId = null
                         )
                     }
                 )
@@ -527,6 +573,8 @@ class LedgerRepository(
             }
             txId
         }
+        notifyDataCommitted()
+        return committedId
     }
 
     suspend fun softDeleteExpense(transactionId: Long) {
@@ -535,6 +583,7 @@ class LedgerRepository(
             transactionDao.softDelete(transactionId, now)
             ledgerDao.softDeleteBySourceTransaction(transactionId)
         }
+        notifyDataCommitted()
     }
 
     suspend fun restoreExpense(transactionId: Long) {
@@ -543,6 +592,7 @@ class LedgerRepository(
             transactionDao.restore(transactionId, now)
             ledgerDao.restoreBySourceTransaction(transactionId)
         }
+        notifyDataCommitted()
     }
 
     // --- Budgets ---
@@ -564,6 +614,7 @@ class LedgerRepository(
                 )
             }
         }
+        notifyDataCommitted()
     }
 
     data class BudgetCopyResult(
@@ -641,7 +692,7 @@ class LedgerRepository(
         require(amountPaise > 0L) { "Amount received must be greater than zero." }
         val now = System.currentTimeMillis()
         val cleanNote = note.trim()
-        return db.withTransaction {
+        val committedId = db.withTransaction {
             val resolvedAccountId = accountId ?: resolveAccountIdSync(paymentMethod)
             val savedId = if (existingId != null && existingId > 0L) {
                 moneyReceivedDao.update(
@@ -679,14 +730,18 @@ class LedgerRepository(
             }
             savedId
         }
+        notifyDataCommitted()
+        return committedId
     }
 
     suspend fun softDeleteMoneyReceived(id: Long) {
         moneyReceivedDao.softDelete(id, System.currentTimeMillis())
+        notifyDataCommitted()
     }
 
     suspend fun restoreMoneyReceived(id: Long) {
         moneyReceivedDao.restore(id, System.currentTimeMillis())
+        notifyDataCommitted()
     }
 
     // --- Recurring Expenses & Monthly Allowance Reminders ---

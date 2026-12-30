@@ -24,7 +24,7 @@ import java.util.Locale
 
 @Serializable
 data class BackupPayload(
-    val schemaVersion: Int = 3,
+    val schemaVersion: Int = 4,
     val exportedAtMillis: Long,
     val categories: List<CategoryEntity>,
     val people: List<PersonEntity>,
@@ -55,7 +55,7 @@ class BackupService(
     suspend fun exportEncryptedJson(password: String): String {
         val snapshot = repository.exportSnapshot()
         val payload = BackupPayload(
-            schemaVersion = 3,
+            schemaVersion = 4,
             exportedAtMillis = System.currentTimeMillis(),
             categories = snapshot.categories,
             people = snapshot.people,

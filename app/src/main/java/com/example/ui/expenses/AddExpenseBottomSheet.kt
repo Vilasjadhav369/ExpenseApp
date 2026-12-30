@@ -69,6 +69,7 @@ import com.example.domain.AutoCategoryMatcher
 import com.example.domain.CategoryInfo
 import com.example.domain.DuplicateExpenseDetector
 import com.example.domain.MoneyFormatter
+import com.example.domain.QuickAddParseResult
 import com.example.domain.QuickAddParser
 import com.example.ui.components.AmountInputBuffer
 import com.example.ui.components.NumericKeypad
@@ -117,6 +118,7 @@ fun AddExpenseBottomSheet(
     var playSuccessLottie by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var lastParseResult by remember { mutableStateOf<QuickAddParseResult?>(null) }
 
     val lottieComposition by rememberLottieComposition(LottieCompositionSpec.RawRes(R.raw.lottie_check_success))
     val lottieProgress by animateLottieCompositionAsState(
@@ -161,7 +163,8 @@ fun AddExpenseBottomSheet(
         noteText = input
         val catInfos = categories.map { CategoryInfo(it.id, it.name, it.iconKey, it.colorArgb) }
         val parsed = QuickAddParser.parse(input, catInfos, accounts)
-        if (parsed.amountPaise != null && parsed.amountPaise > 0L && amountText.isBlank()) {
+        lastParseResult = if (input.isBlank()) null else parsed
+        if (!parsed.isAmbiguous && parsed.amountPaise != null && parsed.amountPaise > 0L && amountText.isBlank()) {
             amountText = MoneyFormatter.paiseToEditableString(parsed.amountPaise)
         }
         parsed.suggestedCategoryId?.let { selectedCategoryId = it }
@@ -353,7 +356,7 @@ fun AddExpenseBottomSheet(
             OutlinedTextField(
                 value = noteText,
                 onValueChange = { applySmartParse(it) },
-                placeholder = { Text("Note or \"200 chai cash\"") },
+                placeholder = { Text("Note or \"₹1,250 groceries upi\"") },
                 leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
@@ -361,6 +364,53 @@ fun AddExpenseBottomSheet(
                     .fillMaxWidth()
                     .testTag("sheet_note_input")
             )
+
+            // Live Quick Add parse preview / ambiguous multi-number confirmation
+            lastParseResult?.let { parsed ->
+                val catName = parsed.suggestedCategoryId?.let { id -> categories.firstOrNull { it.id == id }?.name }
+                val accName = parsed.suggestedAccountId?.let { id -> accounts.firstOrNull { it.id == id }?.name }
+                if (parsed.isAmbiguous && parsed.amountCandidatesPaise.size >= 2) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sheet_parse_ambiguous_prompt"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Multiple numbers found — pick the amount:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(parsed.amountCandidatesPaise, key = { it }) { candidatePaise ->
+                                FilterChip(
+                                    selected = MoneyFormatter.parseRupeeInputToPaise(amountText) == candidatePaise,
+                                    onClick = {
+                                        amountText = MoneyFormatter.paiseToEditableString(candidatePaise)
+                                        errorText = null
+                                    },
+                                    label = { Text(MoneyFormatter.formatPaise(candidatePaise, trimZeroPaise = true)) },
+                                    modifier = Modifier.testTag("sheet_parse_candidate_$candidatePaise")
+                                )
+                            }
+                        }
+                    }
+                } else if (parsed.amountPaise != null || catName != null || accName != null) {
+                    val previewParts = buildList {
+                        parsed.amountPaise?.let { add(MoneyFormatter.formatPaise(it, trimZeroPaise = true)) }
+                        catName?.let { add(it) }
+                        accName?.let { add(it) }
+                    }
+                    if (previewParts.isNotEmpty()) {
+                        Text(
+                            text = "Parsed: ${previewParts.joinToString(" · ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("sheet_parse_preview_text")
+                        )
+                    }
+                }
+            }
 
             // Category chips row (above keypad for 2-tap ergonomics)
             if (categories.isNotEmpty()) {

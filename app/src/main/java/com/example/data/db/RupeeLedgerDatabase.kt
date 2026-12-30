@@ -21,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MoneyReceivedEntity::class,
         RecurringRuleEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class RupeeLedgerDatabase : RoomDatabase() {
@@ -288,6 +288,15 @@ abstract class RupeeLedgerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Additive nullable accountId on ledger_entries.
+                // Historical LENT/BORROWED/SETTLEMENT rows intentionally remain NULL (never guessed).
+                db.execSQL("ALTER TABLE `ledger_entries` ADD COLUMN `accountId` INTEGER")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_entries_accountId` ON `ledger_entries` (`accountId`)")
+            }
+        }
+
         private fun seedAccountsInto(db: SupportSQLiteDatabase) {
             DefaultAccounts.seedList.forEach { acc ->
                 db.execSQL(
@@ -347,7 +356,7 @@ abstract class RupeeLedgerDatabase : RoomDatabase() {
                 RupeeLedgerDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .addCallback(seedCallback())
                 .build()
         }
@@ -358,7 +367,7 @@ abstract class RupeeLedgerDatabase : RoomDatabase() {
                 RupeeLedgerDatabase::class.java
             )
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .addCallback(seedCallback())
                 .build()
         }

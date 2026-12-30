@@ -3,6 +3,7 @@ package com.example.ui.people
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.db.AccountEntity
 import com.example.data.db.PersonEntity
 import com.example.data.repository.LedgerRepository
 import com.example.domain.LedgerEntryType
@@ -19,7 +20,9 @@ data class PersonDetailUiState(
     val isLoading: Boolean = true,
     val person: PersonEntity? = null,
     val currentBalancePaise: Long = 0L,
-    val history: List<RunningLedgerItem> = emptyList()
+    val history: List<RunningLedgerItem> = emptyList(),
+    val accounts: List<AccountEntity> = emptyList(),
+    val entryAccountIds: Map<Long, Long?> = emptyMap()
 )
 
 class PersonDetailViewModel(
@@ -29,8 +32,9 @@ class PersonDetailViewModel(
 
     val uiState: StateFlow<PersonDetailUiState> = combine(
         repository.observePerson(personId),
-        repository.observePersonLedgerEntries(personId)
-    ) { person, entries ->
+        repository.observePersonLedgerEntries(personId),
+        repository.observeActiveAccounts()
+    ) { person, entries, accounts ->
         val records = entries.map { e ->
             LedgerRecord(
                 id = e.id,
@@ -52,7 +56,9 @@ class PersonDetailViewModel(
             isLoading = false,
             person = person,
             currentBalancePaise = balance,
-            history = history
+            history = history,
+            accounts = accounts,
+            entryAccountIds = entries.associate { it.id to it.accountId }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -60,7 +66,13 @@ class PersonDetailViewModel(
         initialValue = PersonDetailUiState()
     )
 
-    fun addLent(amountPaise: Long, note: String, timestampMillis: Long, dueDateMillis: Long?) {
+    fun addLent(
+        amountPaise: Long,
+        note: String,
+        timestampMillis: Long,
+        dueDateMillis: Long?,
+        accountId: Long? = null
+    ) {
         viewModelScope.launch {
             runCatching {
                 repository.addLentEntry(
@@ -68,13 +80,20 @@ class PersonDetailViewModel(
                     amountPaise = amountPaise,
                     note = note,
                     timestampMillis = timestampMillis,
-                    dueDateMillis = dueDateMillis
+                    dueDateMillis = dueDateMillis,
+                    accountId = accountId
                 )
             }
         }
     }
 
-    fun addBorrowed(amountPaise: Long, note: String, timestampMillis: Long, dueDateMillis: Long?) {
+    fun addBorrowed(
+        amountPaise: Long,
+        note: String,
+        timestampMillis: Long,
+        dueDateMillis: Long?,
+        accountId: Long? = null
+    ) {
         viewModelScope.launch {
             runCatching {
                 repository.addBorrowedEntry(
@@ -82,21 +101,36 @@ class PersonDetailViewModel(
                     amountPaise = amountPaise,
                     note = note,
                     timestampMillis = timestampMillis,
-                    dueDateMillis = dueDateMillis
+                    dueDateMillis = dueDateMillis,
+                    accountId = accountId
                 )
             }
         }
     }
 
-    fun settleUp(amountPaise: Long, note: String, timestampMillis: Long) {
+    fun settleUp(
+        amountPaise: Long,
+        note: String,
+        timestampMillis: Long,
+        accountId: Long? = null
+    ) {
         viewModelScope.launch {
             runCatching {
                 repository.settleUp(
                     personId = personId,
                     settleAmountPaise = amountPaise,
                     note = note,
-                    timestampMillis = timestampMillis
+                    timestampMillis = timestampMillis,
+                    accountId = accountId
                 )
+            }
+        }
+    }
+
+    fun assignEntryAccount(entryId: Long, accountId: Long?) {
+        viewModelScope.launch {
+            runCatching {
+                repository.assignLedgerEntryAccount(entryId, accountId)
             }
         }
     }

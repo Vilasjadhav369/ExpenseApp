@@ -201,6 +201,8 @@ class MainActivity : FragmentActivity() {
                             OnboardingScreen(
                                 repository = container.ledgerRepository,
                                 preferencesRepository = container.preferencesRepository,
+                                backupService = container.backupService,
+                                pinManager = container.pinManager,
                                 onRequestPinSetup = securityViewModel::startChangePinFlow,
                                 onFinish = {}
                             )
@@ -554,6 +556,7 @@ private fun RupeeLedgerAppShell(
                             onKeypadBackspace = vm::onKeypadBackspace,
                             onSelectCategory = vm::selectCategory,
                             onSelectPaymentMethod = vm::selectPaymentMethod,
+                            onSelectAccount = vm::selectAccount,
                             onSelectDate = vm::setDateMillis,
                             onSelectTime = vm::setTimeOfDay,
                             onNoteChange = vm::setNote,
@@ -667,7 +670,8 @@ private fun RupeeLedgerAppShell(
                             onAddBorrowed = vm::addBorrowed,
                             onSettleUp = vm::settleUp,
                             onDeleteEntry = vm::deleteLedgerEntry,
-                            onRestoreEntry = vm::restoreLedgerEntry
+                            onRestoreEntry = vm::restoreLedgerEntry,
+                            onAssignEntryAccount = vm::assignEntryAccount
                         )
                     }
 
@@ -699,7 +703,8 @@ private fun RupeeLedgerAppShell(
                                 appContext = container.appContext,
                                 preferencesRepository = container.preferencesRepository,
                                 pinManager = container.pinManager,
-                                backupService = container.backupService
+                                backupService = container.backupService,
+                                preImportSnapshotStore = container.preImportSnapshotStore
                             )
                         )
                         val state by vm.uiState.collectAsStateWithLifecycle()
@@ -728,6 +733,7 @@ private fun RupeeLedgerAppShell(
                             onExportMoneyReceivedCsv = vm::exportMoneyReceivedCsvToUri,
                             onAutoBackupFolderSelected = vm::onAutoBackupFolderChosen,
                             onToggleWeeklyAutoBackup = vm::toggleWeeklyAutoBackup,
+                            onRunBackupNow = vm::runBackupNow,
                             onToggleAutoRolloverBudgets = vm::setAutoRolloverBudgetsEnabled,
                             onToggleDynamicColor = vm::setDynamicColorEnabled,
                             onToggleBudgetAlerts = vm::setBudgetAlertsEnabled,

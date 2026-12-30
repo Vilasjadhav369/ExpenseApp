@@ -8,11 +8,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.backup.AesGcmBackupCrypto
 import com.example.backup.BackupService
+import com.example.backup.PreImportSnapshotStore
 import com.example.backup.RecurringReminderWorker
 import com.example.backup.ValidatedBackup
+import com.example.backup.VerifiedBackupOutcome
 import com.example.backup.WeeklyBackupWorker
 import com.example.data.repository.AppPreferences
-import com.example.data.repository.DatabaseSnapshot
 import com.example.data.repository.PreferencesRepository
 import com.example.security.PinManager
 import com.example.security.VaultHealthState
@@ -42,11 +43,11 @@ class SettingsViewModel(
     private val appContext: Context,
     private val preferencesRepository: PreferencesRepository,
     private val pinManager: PinManager,
-    private val backupService: BackupService
+    private val backupService: BackupService,
+    private val preImportSnapshotStore: PreImportSnapshotStore = PreImportSnapshotStore(appContext)
 ) : ViewModel() {
 
     private val localStatus = MutableStateFlow(LocalStatus())
-    private var preImportSnapshot: DatabaseSnapshot? = null
 
     private data class LocalStatus(
         val statusMessage: String? = null,
@@ -60,7 +61,8 @@ class SettingsViewModel(
 
     init {
         localStatus.value = localStatus.value.copy(
-            hasAutoBackupPassphrase = !pinManager.getAutoBackupPassphrase().isNullOrEmpty()
+            hasAutoBackupPassphrase = !pinManager.getAutoBackupPassphrase().isNullOrEmpty(),
+            canRestorePreImportSnapshot = preImportSnapshotStore.hasValidSnapshot()
         )
     }
 
@@ -241,15 +243,19 @@ class SettingsViewModel(
         viewModelScope.launch {
             localStatus.value = localStatus.value.copy(isBusy = true, pendingImportPreview = null, statusMessage = null)
             runCatching {
-                withContext(Dispatchers.Default) {
+                val createdAt = System.currentTimeMillis()
+                val previousSnapshot = withContext(Dispatchers.Default) {
                     backupService.applyValidatedBackupWithSnapshot(pending.payload)
                 }
-            }.onSuccess { previousSnapshot ->
-                preImportSnapshot = previousSnapshot
+                withContext(Dispatchers.IO) {
+                    preImportSnapshotStore.save(previousSnapshot, createdAt)
+                }
+                preferencesRepository.recordPreImportUndoCreated(createdAt)
+            }.onSuccess {
                 localStatus.value = localStatus.value.copy(
                     isBusy = false,
                     canRestorePreImportSnapshot = true,
-                    statusMessage = "Restored ${pending.summary.transactionCount} expenses, ${pending.summary.moneyReceivedCount} inflows, ${pending.summary.peopleCount} people, and ${pending.summary.recurringRuleCount} reminders. A safety snapshot of your previous data is ready if you need to undo.",
+                    statusMessage = "Restored ${pending.summary.transactionCount} expenses, ${pending.summary.moneyReceivedCount} inflows, ${pending.summary.peopleCount} people, and ${pending.summary.recurringRuleCount} reminders. A 7-day Undo snapshot of your previous data is saved on this device.",
                     isError = false
                 )
             }.onFailure { err ->
@@ -263,24 +269,29 @@ class SettingsViewModel(
     }
 
     fun restorePreImportSnapshot() {
-        val snapshot = preImportSnapshot ?: return
         viewModelScope.launch {
             localStatus.value = localStatus.value.copy(isBusy = true, statusMessage = null)
             runCatching {
+                val stored = withContext(Dispatchers.IO) { preImportSnapshotStore.load() }
+                    ?: error("Pre-import safety snapshot has expired or is no longer available.")
                 withContext(Dispatchers.Default) {
-                    backupService.restoreSnapshot(snapshot)
+                    backupService.restoreSnapshot(stored.snapshot)
                 }
+                withContext(Dispatchers.IO) {
+                    preImportSnapshotStore.clear()
+                }
+                preferencesRepository.clearPreImportUndo()
             }.onSuccess {
-                preImportSnapshot = null
                 localStatus.value = localStatus.value.copy(
                     isBusy = false,
                     canRestorePreImportSnapshot = false,
-                    statusMessage = "Previous data restored from pre-import safety snapshot.",
+                    statusMessage = "Previous data restored from 7-day safety snapshot.",
                     isError = false
                 )
             }.onFailure { err ->
                 localStatus.value = localStatus.value.copy(
                     isBusy = false,
+                    canRestorePreImportSnapshot = preImportSnapshotStore.hasValidSnapshot(),
                     statusMessage = err.message ?: "Could not restore previous snapshot.",
                     isError = true
                 )
@@ -381,6 +392,7 @@ class SettingsViewModel(
             return
         }
         viewModelScope.launch {
+            localStatus.value = localStatus.value.copy(isBusy = true, statusMessage = null)
             runCatching {
                 val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 appContext.contentResolver.takePersistableUriPermission(uri, flags)
@@ -388,10 +400,59 @@ class SettingsViewModel(
             pinManager.saveAutoBackupPassphrase(passphrase)
             preferencesRepository.setWeeklyAutoBackup(enabled = true, folderUri = uri.toString())
             WeeklyBackupWorker.scheduleWeekly(appContext)
+            val outcome = withContext(Dispatchers.IO) {
+                WeeklyBackupWorker.runVerifiedBackup(
+                    context = appContext,
+                    backupService = backupService,
+                    preferencesRepository = preferencesRepository,
+                    folderUriString = uri.toString(),
+                    passphrase = passphrase,
+                    vaultHealthy = pinManager.isVaultHealthy
+                )
+            }
+            val (msg, isErr) = when (outcome) {
+                is VerifiedBackupOutcome.Success ->
+                    "Auto-backup enabled and Snapshot #1 verified (${outcome.summary.transactionCount} expenses). Keeps latest ${WeeklyBackupWorker.MAX_RETAINED_BACKUPS} verified copies." to false
+                is VerifiedBackupOutcome.RetryableFailure ->
+                    "Folder saved, but Snapshot #1 needs retry: ${outcome.reason}" to true
+                is VerifiedBackupOutcome.ActionNeeded ->
+                    "Folder saved, action needed: ${outcome.reason}" to true
+            }
             localStatus.value = localStatus.value.copy(
+                isBusy = false,
                 hasAutoBackupPassphrase = true,
-                statusMessage = "Weekly encrypted auto-backup scheduled (retains latest ${WeeklyBackupWorker.MAX_RETAINED_BACKUPS} snapshots).",
-                isError = false
+                statusMessage = msg,
+                isError = isErr
+            )
+        }
+    }
+
+    fun runBackupNow() {
+        viewModelScope.launch {
+            val prefs = uiState.value.prefs
+            localStatus.value = localStatus.value.copy(isBusy = true, statusMessage = null)
+            val outcome = withContext(Dispatchers.IO) {
+                WeeklyBackupWorker.runVerifiedBackup(
+                    context = appContext,
+                    backupService = backupService,
+                    preferencesRepository = preferencesRepository,
+                    folderUriString = prefs.autoBackupFolderUri,
+                    passphrase = if (pinManager.isVaultHealthy) pinManager.getAutoBackupPassphrase() else null,
+                    vaultHealthy = pinManager.isVaultHealthy
+                )
+            }
+            val (msg, isErr) = when (outcome) {
+                is VerifiedBackupOutcome.Success ->
+                    "Backup verified (${outcome.summary.transactionCount} expenses, ${outcome.summary.peopleCount} people)." to false
+                is VerifiedBackupOutcome.RetryableFailure ->
+                    "Backup verification failed: ${outcome.reason}" to true
+                is VerifiedBackupOutcome.ActionNeeded ->
+                    outcome.reason to true
+            }
+            localStatus.value = localStatus.value.copy(
+                isBusy = false,
+                statusMessage = msg,
+                isError = isErr
             )
         }
     }
@@ -417,14 +478,14 @@ class SettingsViewModel(
                 preferencesRepository.setWeeklyAutoBackup(enabled = true)
                 WeeklyBackupWorker.scheduleWeekly(appContext)
                 localStatus.value = localStatus.value.copy(
-                    statusMessage = "Weekly auto-backup enabled.",
+                    statusMessage = "Auto-backup enabled.",
                     isError = false
                 )
             } else {
                 preferencesRepository.setWeeklyAutoBackup(enabled = false)
                 WeeklyBackupWorker.cancelWeekly(appContext)
                 localStatus.value = localStatus.value.copy(
-                    statusMessage = "Weekly auto-backup paused.",
+                    statusMessage = "Auto-backup paused.",
                     isError = false
                 )
             }
@@ -435,11 +496,18 @@ class SettingsViewModel(
         private val appContext: Context,
         private val preferencesRepository: PreferencesRepository,
         private val pinManager: PinManager,
-        private val backupService: BackupService
+        private val backupService: BackupService,
+        private val preImportSnapshotStore: PreImportSnapshotStore = PreImportSnapshotStore(appContext)
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return SettingsViewModel(appContext, preferencesRepository, pinManager, backupService) as T
+            return SettingsViewModel(
+                appContext,
+                preferencesRepository,
+                pinManager,
+                backupService,
+                preImportSnapshotStore
+            ) as T
         }
     }
 }

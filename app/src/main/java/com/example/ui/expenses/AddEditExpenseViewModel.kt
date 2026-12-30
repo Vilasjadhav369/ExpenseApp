@@ -3,6 +3,8 @@ package com.example.ui.expenses
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.db.AccountEntity
+import com.example.data.db.AccountTypes
 import com.example.data.db.CategoryEntity
 import com.example.data.db.PersonWithBalance
 import com.example.data.repository.LedgerRepository
@@ -31,6 +33,8 @@ data class AddEditExpenseUiState(
     val timestampMillis: Long = System.currentTimeMillis(),
     val note: String = "",
     val paymentMethod: String = "UPI",
+    val selectedAccountId: Long? = null,
+    val accounts: List<AccountEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
     val people: List<PersonWithBalance> = emptyList(),
     val quickTemplates: List<QuickExpenseTemplate> = emptyList(),
@@ -75,6 +79,7 @@ class AddEditExpenseViewModel(
         val timestampMillis: Long,
         val note: String,
         val paymentMethod: String,
+        val selectedAccountId: Long?,
         val isShared: Boolean,
         val paidByPersonId: Long?,
         val splitMode: SplitMode,
@@ -92,6 +97,7 @@ class AddEditExpenseViewModel(
         timestampMillis = s.timestampMillis,
         note = s.note,
         paymentMethod = s.paymentMethod,
+        selectedAccountId = s.selectedAccountId,
         isShared = s.isShared,
         paidByPersonId = s.paidByPersonId,
         splitMode = s.splitMode,
@@ -120,6 +126,18 @@ class AddEditExpenseViewModel(
         viewModelScope.launch {
             repository.observeActivePeopleWithBalances().collect { people ->
                 _uiState.update { it.copy(people = people) }
+            }
+        }
+        viewModelScope.launch {
+            repository.observeActiveAccounts().collect { accs ->
+                _uiState.update { state ->
+                    val chosen = state.selectedAccountId?.takeIf { id -> accs.any { it.id == id } }
+                        ?: accs.firstOrNull {
+                            AccountTypes.paymentMethodLabelForType(it.type).equals(state.paymentMethod, ignoreCase = true)
+                        }?.id
+                        ?: accs.firstOrNull()?.id
+                    state.copy(accounts = accs, selectedAccountId = chosen)
+                }
             }
         }
         if (existingExpenseId == null || existingExpenseId <= 0L) {
@@ -184,6 +202,7 @@ class AddEditExpenseViewModel(
                         amountInput = MoneyFormatter.paiseToEditableString(tx.totalAmountPaise),
                         selectedCategoryId = tx.categoryId,
                         paymentMethod = tx.paymentMethod,
+                        selectedAccountId = tx.accountId ?: state.selectedAccountId,
                         timestampMillis = System.currentTimeMillis(),
                         note = tx.note,
                         autoMatchedCategoryName = null
@@ -225,6 +244,7 @@ class AddEditExpenseViewModel(
                         timestampMillis = tx.timestampMillis,
                         note = tx.note,
                         paymentMethod = tx.paymentMethod,
+                        selectedAccountId = tx.accountId ?: state.selectedAccountId,
                         isShared = tx.isShared,
                         paidByPersonId = tx.paidByPersonId,
                         splitMode = mode,
@@ -317,7 +337,30 @@ class AddEditExpenseViewModel(
     }
 
     fun selectPaymentMethod(method: String) {
-        _uiState.update { withDirtyFlag(it.copy(paymentMethod = method)) }
+        _uiState.update { state ->
+            val matchingAccount = state.accounts.firstOrNull {
+                AccountTypes.paymentMethodLabelForType(it.type).equals(method, ignoreCase = true)
+            }
+            withDirtyFlag(
+                state.copy(
+                    paymentMethod = method,
+                    selectedAccountId = matchingAccount?.id ?: state.selectedAccountId
+                )
+            )
+        }
+    }
+
+    fun selectAccount(accountId: Long) {
+        _uiState.update { state ->
+            val acc = state.accounts.firstOrNull { it.id == accountId } ?: return@update state
+            val label = AccountTypes.paymentMethodLabelForType(acc.type)
+            withDirtyFlag(
+                state.copy(
+                    selectedAccountId = acc.id,
+                    paymentMethod = label
+                )
+            )
+        }
     }
 
     fun setDateMillis(utcDateMillis: Long) {
@@ -464,6 +507,7 @@ class AddEditExpenseViewModel(
 
     fun save() {
         val state = _uiState.value
+        if (state.isSaving) return
         val totalPaise = state.totalAmountPaise
         if (totalPaise <= 0L) {
             _uiState.update { it.copy(saveError = "Enter an amount greater than ₹0.") }
@@ -498,7 +542,8 @@ class AddEditExpenseViewModel(
                         paidByPersonId = state.paidByPersonId,
                         splitMode = state.splitMode,
                         participants = participants,
-                        advanceRecurringRuleId = recurringRuleId
+                        advanceRecurringRuleId = recurringRuleId,
+                        accountId = state.selectedAccountId
                     )
                 }.onSuccess {
                     _uiState.update { it.copy(isSaving = false, savedSuccessfully = true) }
@@ -517,7 +562,8 @@ class AddEditExpenseViewModel(
                         timestampMillis = state.timestampMillis,
                         note = state.note,
                         paymentMethod = state.paymentMethod,
-                        advanceRecurringRuleId = recurringRuleId
+                        advanceRecurringRuleId = recurringRuleId,
+                        accountId = state.selectedAccountId
                     )
                 }.onSuccess {
                     _uiState.update { it.copy(isSaving = false, savedSuccessfully = true) }

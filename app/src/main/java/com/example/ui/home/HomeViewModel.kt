@@ -7,10 +7,12 @@ import com.example.data.db.AccountEntity
 import com.example.data.db.AccountTransferEntity
 import com.example.data.db.BudgetEntity
 import com.example.data.db.CategoryEntity
+import com.example.data.db.LedgerEntryEntity
 import com.example.data.db.MoneyReceivedEntity
 import com.example.data.db.PersonWithBalance
 import com.example.data.db.RecurringRuleEntity
 import com.example.data.db.TransactionWithCategory
+import com.example.data.repository.AutoBackupRunStatus
 import com.example.data.repository.LedgerRepository
 import com.example.data.repository.PreferencesRepository
 import com.example.domain.AccountBalanceCalculator
@@ -75,6 +77,10 @@ data class HomeUiState(
     val dueRecurringRules: List<HomeDueRule> = emptyList(),
     val activeRecurringCount: Int = 0,
     val nextUpcomingRule: HomeDueRule? = null,
+    val weeklyAutoBackupEnabled: Boolean = false,
+    val autoBackupStatus: AutoBackupRunStatus = AutoBackupRunStatus.NEVER,
+    val lastVerifiedBackupAtMillis: Long = 0L,
+    val hasPendingBackupChanges: Boolean = false,
     val feedbackMessage: String? = null
 )
 
@@ -112,7 +118,8 @@ class HomeViewModel(
         val accounts: List<AccountEntity>,
         val transfers: List<AccountTransferEntity>,
         val rawTransactions: List<com.example.data.db.TransactionEntity>,
-        val inflows: List<MoneyReceivedEntity>
+        val inflows: List<MoneyReceivedEntity>,
+        val ledgerEntries: List<LedgerEntryEntity>
     )
 
     private data class UiMetaData(
@@ -120,7 +127,11 @@ class HomeViewModel(
         val activeRules: List<RecurringRuleEntity>,
         val feedback: String?,
         val balanceHidden: Boolean,
-        val displayName: String
+        val displayName: String,
+        val weeklyAutoBackupEnabled: Boolean,
+        val autoBackupStatus: AutoBackupRunStatus,
+        val lastVerifiedBackupAtMillis: Long,
+        val hasPendingBackupChanges: Boolean
     )
 
     private val ledgerCoreFlow = combine(
@@ -136,9 +147,10 @@ class HomeViewModel(
         repository.observeActiveAccounts(),
         repository.observeActiveTransfers(),
         repository.observeActiveTransactions(),
-        repository.observeActiveMoneyReceived()
-    ) { accounts, transfers, rawTx, inflows ->
-        WalletCoreData(accounts, transfers, rawTx, inflows)
+        repository.observeActiveMoneyReceived(),
+        repository.observeAllActiveLedgerEntries()
+    ) { accounts, transfers, rawTx, inflows, ledgerEntries ->
+        WalletCoreData(accounts, transfers, rawTx, inflows, ledgerEntries)
     }
 
     private val prefsFlow = preferencesRepository?.preferencesFlow ?: flowOf(null)
@@ -155,7 +167,12 @@ class HomeViewModel(
             activeRules = activeRules,
             feedback = feedback,
             balanceHidden = prefs?.balanceHidden ?: localHidden,
-            displayName = prefs?.displayName.orEmpty()
+            displayName = prefs?.displayName.orEmpty(),
+            weeklyAutoBackupEnabled = prefs?.weeklyAutoBackupEnabled ?: false,
+            autoBackupStatus = prefs?.lastAutoBackupStatus ?: AutoBackupRunStatus.NEVER,
+            lastVerifiedBackupAtMillis = prefs?.lastVerifiedBackupTimestampMillis
+                ?.takeIf { it > 0L } ?: (prefs?.lastBackupTimestampMillis ?: 0L),
+            hasPendingBackupChanges = prefs?.hasPendingBackupChanges ?: false
         )
     }
 
@@ -247,7 +264,8 @@ class HomeViewModel(
             accounts = wallets.accounts,
             transactions = wallets.rawTransactions,
             moneyReceived = wallets.inflows,
-            transfers = wallets.transfers
+            transfers = wallets.transfers,
+            ledgerEntries = wallets.ledgerEntries
         )
         val totalWalletBalance = AccountBalanceCalculator.totalNetBalancePaise(walletSummaries)
 
@@ -294,6 +312,10 @@ class HomeViewModel(
             dueRecurringRules = dueRules,
             activeRecurringCount = meta.activeRules.size,
             nextUpcomingRule = nextUpcoming,
+            weeklyAutoBackupEnabled = meta.weeklyAutoBackupEnabled,
+            autoBackupStatus = meta.autoBackupStatus,
+            lastVerifiedBackupAtMillis = meta.lastVerifiedBackupAtMillis,
+            hasPendingBackupChanges = meta.hasPendingBackupChanges,
             feedbackMessage = meta.feedback
         )
     }.stateIn(

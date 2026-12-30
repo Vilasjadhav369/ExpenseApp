@@ -32,26 +32,13 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Run Pure-JVM Financial & Security Unit Tests
-        run: |
-          ./gradlew :app:testDebugUnitTest \
-            --tests "com.example.QuickRepeatAndAutoCategoryTest" \
-            --tests "com.example.SpendAnalyticsEngineTest" \
-            --tests "com.example.BudgetCalculatorTest" \
-            --tests "com.example.CashFlowCalculatorTest" \
-            --tests "com.example.SplitCalculatorTest" \
-            --tests "com.example.LedgerServiceTest" \
-            --tests "com.example.ExpenseFilterEngineTest" \
-            --tests "com.example.PaymentDateTimeUtilsTest" \
-            --tests "com.example.RecurringScheduleEngineTest" \
-            --tests "com.example.BackupPayloadCompatibilityTest" \
-            --tests "com.example.PinManagerTest" \
-            --tests "com.example.AuditHardeningTest"
+      - name: Run Full Unit, Migration & Robolectric UI Tests
+        run: ./gradlew :app:testDebugUnitTest
 
       - name: Assemble Debug APK
         run: ./gradlew :app:assembleDebug
 
-      - name: Upload APK Artifact
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: RupeeLedger-debug-apk
@@ -64,3 +51,4 @@ jobs:
         with:
           files: app/build/outputs/apk/debug/app-debug.apk
           generate_release_notes: true
+          body: "Note: Automated CI attaches the debug sideload APK unless release keystore secrets are configured."

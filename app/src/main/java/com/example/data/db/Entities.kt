@@ -229,7 +229,8 @@ data class SplitEntity(
         Index(value = ["personId"]),
         Index(value = ["sourceTransactionId"]),
         Index(value = ["timestampMillis"]),
-        Index(value = ["isDeleted"])
+        Index(value = ["isDeleted"]),
+        Index(value = ["accountId"])
     ]
 )
 data class LedgerEntryEntity(
@@ -241,7 +242,8 @@ data class LedgerEntryEntity(
     val timestampMillis: Long,
     val dueDateMillis: Long? = null,
     val note: String = "",
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val accountId: Long? = null
 )
 
 @Serializable

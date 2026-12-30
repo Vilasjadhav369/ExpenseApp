@@ -270,6 +270,25 @@ fun HomeScreen(
 
                 item(key = "hero_cash_flow", contentType = "hero") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val backupLabel = when {
+                            state.autoBackupStatus == com.example.data.repository.AutoBackupRunStatus.BACKING_UP ->
+                                "Backup verifying…"
+                            state.autoBackupStatus == com.example.data.repository.AutoBackupRunStatus.FAILED ->
+                                "Backup needs attention"
+                            state.autoBackupStatus == com.example.data.repository.AutoBackupRunStatus.RETRYING ->
+                                "Backup retrying"
+                            state.hasPendingBackupChanges && state.weeklyAutoBackupEnabled ->
+                                "Backup pending"
+                            state.lastVerifiedBackupAtMillis > 0L ->
+                                "Backup verified"
+                            else ->
+                                "No verified backup"
+                        }
+                        val backupAttention = state.autoBackupStatus == com.example.data.repository.AutoBackupRunStatus.FAILED ||
+                            state.autoBackupStatus == com.example.data.repository.AutoBackupRunStatus.RETRYING ||
+                            state.lastVerifiedBackupAtMillis == 0L ||
+                            state.hasPendingBackupChanges
+
                         HomeHeroCard(
                             selectedMonth = state.selectedMonth,
                             summary = summary,
@@ -279,6 +298,9 @@ fun HomeScreen(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onToggleBalanceHidden()
                             },
+                            backupStatusLabel = backupLabel,
+                            backupStatusAttention = backupAttention,
+                            onOpenBackupSettings = onOpenSettings,
                             onOpenMoneyReceived = onOpenMoneyReceived,
                             onOpenBudgets = onOpenBudgets,
                             hazeState = hazeState

@@ -125,6 +125,7 @@ fun SettingsScreen(
     onExportMoneyReceivedCsv: (Uri) -> Unit,
     onAutoBackupFolderSelected: (Uri, String) -> Unit,
     onToggleWeeklyAutoBackup: (Boolean) -> Unit,
+    onRunBackupNow: () -> Unit = {},
     onToggleAutoRolloverBudgets: (Boolean) -> Unit = {},
     onToggleDynamicColor: (Boolean) -> Unit = {},
     onToggleBudgetAlerts: (Boolean) -> Unit = {},
@@ -332,7 +333,7 @@ fun SettingsScreen(
                     }
                 }
 
-                if (state.statusMessage != null) {
+                if (state.statusMessage != null || state.canRestorePreImportSnapshot) {
                     item(key = "status_banner") {
                         LedgerCard(
                             modifier = Modifier.fillMaxWidth(),
@@ -346,15 +347,23 @@ fun SettingsScreen(
                                 modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = state.statusMessage,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (state.isError) {
-                                        MaterialTheme.colorScheme.onErrorContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    }
-                                )
+                                if (state.statusMessage != null) {
+                                    Text(
+                                        text = state.statusMessage,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (state.isError) {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        }
+                                    )
+                                } else if (state.canRestorePreImportSnapshot) {
+                                    Text(
+                                        text = "A 7-day pre-import safety snapshot is saved on this device.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
                                 if (state.canRestorePreImportSnapshot) {
                                     OutlinedButton(
                                         onClick = onRestorePreImportSnapshot,
@@ -616,13 +625,13 @@ fun SettingsScreen(
                 // Backup & Export Section
                 item(key = "backup_section") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        AppleSectionHeader("Encrypted Backup & Export")
+                        AppleSectionHeader("Backup & Recovery")
                         LedgerCard(modifier = Modifier.fillMaxWidth()) {
                             SettingsActionRow(
                                 icon = Icons.Rounded.FileUpload,
                                 iconTint = MaterialTheme.colorScheme.primary,
-                                title = "Export Encrypted Backup",
-                                subtitle = "Compact AES-256-GCM snapshot (min 10-char password)",
+                                title = "Export Second Copy (.rlbak)",
+                                subtitle = "Save off-device (Drive/PC) to survive phone loss · min 10-char password",
                                 onClick = { passwordDialogPurpose = PasswordDialogPurpose.EXPORT_BACKUP },
                                 testTag = "settings_export_backup"
                             )
@@ -685,21 +694,33 @@ fun SettingsScreen(
                                             iconSize = 19.dp
                                         )
                                         Column {
-                                            Text("Weekly Auto-Backup", style = MaterialTheme.typography.titleSmall)
-                                            val lastLabel = if (state.prefs.lastBackupTimestampMillis > 0L) {
-                                                "Last success: ${LedgerDateFormatter.formatShortDate(state.prefs.lastBackupTimestampMillis)} · keeps latest ${WeeklyBackupWorker.MAX_RETAINED_BACKUPS}"
-                                            } else {
-                                                "Saves encrypted .rlbak weekly (keeps latest ${WeeklyBackupWorker.MAX_RETAINED_BACKUPS})"
+                                            Text("Auto-Backup & Verification", style = MaterialTheme.typography.titleSmall)
+                                            val verifiedTs = state.prefs.lastVerifiedBackupTimestampMillis
+                                                .takeIf { it > 0L } ?: state.prefs.lastBackupTimestampMillis
+                                            val lastLabel = when {
+                                                state.prefs.lastAutoBackupStatus == AutoBackupRunStatus.BACKING_UP ->
+                                                    "Backing up & verifying..."
+                                                state.prefs.hasPendingBackupChanges && verifiedTs > 0L ->
+                                                    "Pending changes · last verified ${LedgerDateFormatter.formatShortDate(verifiedTs)}"
+                                                verifiedTs > 0L ->
+                                                    "Verified ${LedgerDateFormatter.formatShortDate(verifiedTs)} · keeps latest ${WeeklyBackupWorker.MAX_RETAINED_BACKUPS}"
+                                                else ->
+                                                    "Not verified yet · saves encrypted .rlbak (keeps latest ${WeeklyBackupWorker.MAX_RETAINED_BACKUPS})"
                                             }
                                             Text(
                                                 text = lastLabel,
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = if (state.prefs.hasPendingBackupChanges) {
+                                                    MaterialTheme.colorScheme.tertiary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.testTag("settings_backup_status_text")
                                             )
                                             when (state.prefs.lastAutoBackupStatus) {
                                                 AutoBackupRunStatus.FAILED -> {
                                                     Text(
-                                                        text = "Last run failed: ${state.prefs.lastAutoBackupError ?: "Check folder permissions."}",
+                                                        text = "Action needed: ${state.prefs.lastAutoBackupError ?: "Check folder permissions."}",
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.error,
                                                         modifier = Modifier.testTag("settings_autobackup_status_error")
@@ -715,12 +736,13 @@ fun SettingsScreen(
                                                 AutoBackupRunStatus.SUCCESS -> {
                                                     if (state.prefs.lastAutoBackupPrunedCount > 0) {
                                                         Text(
-                                                            text = "Pruned ${state.prefs.lastAutoBackupPrunedCount} old snapshot(s).",
+                                                            text = "Pruned ${state.prefs.lastAutoBackupPrunedCount} old verified snapshot(s).",
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
                                                     }
                                                 }
+                                                AutoBackupRunStatus.BACKING_UP,
                                                 AutoBackupRunStatus.NEVER -> Unit
                                             }
                                         }
@@ -730,6 +752,20 @@ fun SettingsScreen(
                                         onCheckedChange = onToggleWeeklyAutoBackup,
                                         modifier = Modifier.testTag("settings_weekly_backup_switch")
                                     )
+                                }
+                                if (state.prefs.autoBackupFolderUri != null && state.hasAutoBackupPassphrase) {
+                                    Button(
+                                        onClick = onRunBackupNow,
+                                        enabled = !state.isBusy && state.vaultHealth is VaultHealthState.Healthy,
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("settings_backup_now_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.size(8.dp))
+                                        Text("Back up now & verify")
+                                    }
                                 }
                                 OutlinedButton(
                                     onClick = { autoBackupFolderLauncher.launch(null) },
@@ -747,6 +783,11 @@ fun SettingsScreen(
                                         }
                                     )
                                 }
+                                Text(
+                                    text = "Note: Phone-folder backups protect against accidental uninstall. Save a second copy off this device to protect against phone loss or damage.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }

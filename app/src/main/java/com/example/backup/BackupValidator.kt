@@ -36,7 +36,7 @@ data class BackupImportSummary(
 object BackupValidator {
 
     fun validateAndSummarize(payload: BackupPayload): BackupImportSummary {
-        if (payload.schemaVersion !in 1..3) {
+        if (payload.schemaVersion !in 1..4) {
             throw BackupValidationException("Unsupported backup schema version ${payload.schemaVersion}.")
         }
 
@@ -200,6 +200,13 @@ object BackupValidator {
             }
             if (!accountNamesLower.add(clean)) {
                 throw BackupValidationException("Duplicate wallet name \"${acc.name.trim()}\" in backup.")
+            }
+        }
+        if (accountIds.isNotEmpty()) {
+            payload.ledgerEntries.forEach { entry ->
+                if (entry.accountId != null && entry.accountId !in accountIds) {
+                    throw BackupValidationException("Ledger entry ${entry.id} references missing wallet ${entry.accountId}.")
+                }
             }
         }
 

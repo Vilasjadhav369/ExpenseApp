@@ -12,8 +12,8 @@
 
 ## Download APK
 
-- **[Download `RupeeLedger-debug.apk`](releases/RupeeLedger-debug.apk)** (`minSdk 24` / Android 7.0+, `targetSdk 36`) — note: this committed APK is a **debug sideload build**; release builds enable R8 minification and resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`).
-- Automated checks live in [`.github/workflows/android-ci.yml`](.github/workflows/android-ci.yml) for running pure-JVM unit tests and building APKs on push or tagged release (`v*`).
+- **[Download `RupeeLedger-debug.apk`](releases/RupeeLedger-debug.apk)** (`minSdk 24` / Android 7.0+, `compileSdk 36.1` / `targetSdk 36`) — note: this committed APK is a **debug sideload build**; release builds enable R8 minification and resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`).
+- Automated checks live in [`.github/workflows/android-ci.yml`](.github/workflows/android-ci.yml) running the full `./gradlew :app:testDebugUnitTest` suite and APK assembly on push or tagged release (`v*`).
 
 ---
 
@@ -51,10 +51,10 @@ Most finance apps blur together personal spending, friend IOUs, and pocket money
 ### Recurring Reminders & Local Backups
 - **Recurring Schedules (`RecurringReminderWorker`):** Monthly (`1..28`) and weekly reminders for rent, mess fees, bills, or expected allowances with one-tap `Log`, `Edit`, or `Skip`, delete confirmation, and **private lock-screen notifications by default** (`Hide Amounts in Notifications` toggle in Settings).
 - **Encrypted Snapshot & CSV Export (`BackupService`):**
-  - Export/restore password-protected `.rlbak` snapshots (**format v2**: compact Base64, `AES-256-GCM`, `PBKDF2WithHmacSHA256`, **minimum 10-character password**, bounded KDF iterations `10,000..600,000`; legacy v1 hex snapshots remain readable).
-  - **Two-step validated import:** decrypts and semantically validates schema version, unique IDs/names/budgets, foreign keys, amounts, and enums, previews counts & date span for confirmation, creates an automatic pre-import snapshot, and offers **Restore Previous Data (Undo)**.
+  - Export/restore password-protected `.rlbak` snapshots (**payload schema v4**, compact Base64, `AES-256-GCM`, `PBKDF2WithHmacSHA256`, **minimum 10-character password**, bounded KDF iterations `10,000..600,000`; payload v1–v3 and legacy v1 hex snapshots remain readable).
+  - **Two-step validated import & 7-day Undo:** decrypts and semantically validates schema version, unique IDs/names/budgets, foreign keys (including wallet-linked `ledger_entries.accountId`), amounts, and enums, previews counts & date span for confirmation, persists a 7-day pre-import safety snapshot to survive app restarts, and offers **Restore Previous Data (Undo)**.
   - CSV exports escape leading formula characters (`=`, `+`, `-`, `@`, tab, CR) to mitigate spreadsheet formula injection.
-  - **Weekly Auto-Backup** (`WorkManager`) prunes old snapshots keeping the latest 8 and records run status, errors, and pruned counts in Settings.
+  - **Verified Auto-Backup & Uninstall Recovery:** `android:hasFragileUserData="true"` prompts Android to offer keeping app data on uninstall (OEM-dependent). Debounced change-triggered + weekly `WorkManager` backups use a serialized write → re-open → decrypt → validate → prune pipeline (retaining the latest 8 verified copies). First-launch Onboarding offers **Protect my ledger**, **Restore my ledger**, or **Start fresh**.
 
 ---
 
@@ -75,7 +75,7 @@ Most finance apps blur together personal spending, friend IOUs, and pocket money
 | **Language** | Kotlin `2.4`, Coroutines & `StateFlow` |
 | **UI & Design** | Jetpack Compose, Material Design 3, Apple Alabaster & Emerald theme (Light default, `#F2F2F7` / `#0A7B52`), bundled Plus Jakarta Sans / Inter / JetBrains Mono (`tnum`) |
 | **Navigation** | Navigation Compose with `@Serializable` type-safe routes |
-| **Database & Prefs** | Room (`v3`, exported schema, 8 tables, foreign keys, unique category & budget constraints) & Jetpack DataStore Preferences |
+| **Database & Prefs** | Room (`v5`, exported schema, 11 tables incl. wallets, transfers, goals, and nullable wallet-linked `ledger_entries.accountId`) & Jetpack DataStore Preferences |
 | **Charts** | Vico Compose M3 & accessible custom Compose Canvas charts |
 | **Security & Crypto** | `androidx.security:security-crypto`, `androidx.biometric`, Java `PBKDF2WithHmacSHA256` & `AES/GCM/NoPadding` |
 | **Background Jobs** | WorkManager (`RecurringReminderWorker`, `WeeklyBackupWorker`) + SAF `DocumentFile` |
@@ -85,20 +85,8 @@ Most finance apps blur together personal spending, friend IOUs, and pocket money
 ## Build & Run Tests Locally
 
 ```bash
-# Run pure-JVM domain, security & backup unit tests
-./gradlew :app:testDebugUnitTest \
-  --tests "com.example.QuickRepeatAndAutoCategoryTest" \
-  --tests "com.example.SpendAnalyticsEngineTest" \
-  --tests "com.example.BudgetCalculatorTest" \
-  --tests "com.example.CashFlowCalculatorTest" \
-  --tests "com.example.SplitCalculatorTest" \
-  --tests "com.example.LedgerServiceTest" \
-  --tests "com.example.ExpenseFilterEngineTest" \
-  --tests "com.example.PaymentDateTimeUtilsTest" \
-  --tests "com.example.RecurringScheduleEngineTest" \
-  --tests "com.example.BackupPayloadCompatibilityTest" \
-  --tests "com.example.PinManagerTest" \
-  --tests "com.example.AuditHardeningTest"
+# Run full unit & Robolectric test suite
+./gradlew :app:testDebugUnitTest
 
 # Build the debug APK
 ./gradlew :app:assembleDebug

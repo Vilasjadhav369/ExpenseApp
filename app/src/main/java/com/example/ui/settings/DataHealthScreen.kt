@@ -82,13 +82,20 @@ fun DataHealthScreen(
         val walFile = context.getDatabasePath("${RupeeLedgerDatabase.DB_NAME}-wal")
         dbSizeBytes = (dbFile?.length() ?: 0L) + (walFile?.length() ?: 0L)
         val prefs = preferencesRepository.preferencesFlow.first()
-        lastBackupAt = prefs.lastBackupTimestampMillis.takeIf { it > 0L }
-        lastBackupStatus = when (prefs.lastAutoBackupStatus) {
-            com.example.data.repository.AutoBackupRunStatus.SUCCESS -> "Last auto-backup succeeded"
-            com.example.data.repository.AutoBackupRunStatus.RETRYING -> "Auto-backup retrying"
-            com.example.data.repository.AutoBackupRunStatus.FAILED ->
-                prefs.lastAutoBackupError?.takeIf { it.isNotBlank() } ?: "Last auto-backup failed"
-            com.example.data.repository.AutoBackupRunStatus.NEVER ->
+        lastBackupAt = prefs.lastVerifiedBackupTimestampMillis.takeIf { it > 0L }
+            ?: prefs.lastBackupTimestampMillis.takeIf { it > 0L }
+        lastBackupStatus = when {
+            prefs.lastAutoBackupStatus == com.example.data.repository.AutoBackupRunStatus.BACKING_UP ->
+                "Backing up & verifying..."
+            prefs.lastAutoBackupStatus == com.example.data.repository.AutoBackupRunStatus.FAILED ->
+                prefs.lastAutoBackupError?.takeIf { it.isNotBlank() } ?: "Action needed"
+            prefs.lastAutoBackupStatus == com.example.data.repository.AutoBackupRunStatus.RETRYING ->
+                "Auto-backup retrying"
+            prefs.hasPendingBackupChanges && lastBackupAt != null ->
+                "Pending changes since last verified backup"
+            prefs.lastAutoBackupStatus == com.example.data.repository.AutoBackupRunStatus.SUCCESS ->
+                "Last auto-backup verified"
+            else ->
                 "Encrypted export available in Settings"
         }
     }
@@ -140,7 +147,7 @@ fun DataHealthScreen(
                             Text(
                                 text = "RupeeLedger has zero internet permission and stores your records only on this device. " +
                                     "The local Room database is unencrypted at rest; the App PIN provides casual in-app access protection. " +
-                                    "Manual & weekly backups use AES-256-GCM encryption.",
+                                    "Android's Keep app data prompt (hasFragileUserData) is enabled as an extra safeguard, but is not guaranteed on all OEMs or device loss — keep verified AES-256-GCM .rlbak backups in a user-chosen folder and save a second copy off this phone.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

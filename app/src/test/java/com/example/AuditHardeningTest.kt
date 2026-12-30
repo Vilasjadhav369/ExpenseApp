@@ -109,7 +109,7 @@ class AuditHardeningTest {
         assertEquals(1_700_000_086_400_000L, summary.latestActivityMillis)
 
         // Unsupported schema version
-        assertInvalid(valid.copy(schemaVersion = 4))
+        assertInvalid(valid.copy(schemaVersion = 5))
         // Duplicate category name case-insensitive
         assertInvalid(
             valid.copy(

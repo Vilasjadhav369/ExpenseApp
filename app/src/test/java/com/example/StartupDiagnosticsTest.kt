@@ -19,7 +19,7 @@ import org.robolectric.annotation.Config
 class StartupDiagnosticsTest {
 
     @Test
-    fun `fresh v3 Room database opens and validates cleanly`() {
+    fun `fresh v5 Room database opens and validates cleanly`() {
         runBlocking {
             val context = ApplicationProvider.getApplicationContext<Context>()
             context.deleteDatabase("rupee_ledger.db")
@@ -220,7 +220,8 @@ class StartupDiagnosticsTest {
             .addMigrations(
                 RupeeLedgerDatabase.MIGRATION_1_2,
                 RupeeLedgerDatabase.MIGRATION_2_3,
-                RupeeLedgerDatabase.MIGRATION_3_4
+                RupeeLedgerDatabase.MIGRATION_3_4,
+                RupeeLedgerDatabase.MIGRATION_4_5
             )
             .build()
         try {
@@ -433,7 +434,8 @@ class StartupDiagnosticsTest {
                 .addMigrations(
                     RupeeLedgerDatabase.MIGRATION_1_2,
                     RupeeLedgerDatabase.MIGRATION_2_3,
-                    RupeeLedgerDatabase.MIGRATION_3_4
+                    RupeeLedgerDatabase.MIGRATION_3_4,
+                    RupeeLedgerDatabase.MIGRATION_4_5
                 )
                 .build()
             try {
@@ -451,6 +453,254 @@ class StartupDiagnosticsTest {
 
                 assertTrue(roomDb.accountTransferDao().getAllSync().isEmpty())
                 assertTrue(roomDb.savingsGoalDao().getAllSync().isEmpty())
+            } finally {
+                roomDb.close()
+                context.deleteDatabase(dbName)
+            }
+        }
+    }
+
+    @Test
+    fun `room v4 to v5 migration preserves historical ledger_entries accountId as null`() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val dbName = "migration_v4_v5_room.db"
+            context.deleteDatabase(dbName)
+
+            val callback = object : SupportSQLiteOpenHelper.Callback(4) {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `accounts` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `name` TEXT NOT NULL COLLATE NOCASE,
+                            `type` TEXT NOT NULL,
+                            `openingBalancePaise` INTEGER NOT NULL,
+                            `iconKey` TEXT NOT NULL,
+                            `colorArgb` INTEGER NOT NULL,
+                            `isDefault` INTEGER NOT NULL,
+                            `isArchived` INTEGER NOT NULL,
+                            `sortOrder` INTEGER NOT NULL,
+                            `createdAt` INTEGER NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_accounts_name` ON `accounts` (`name`)")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `account_transfers` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `fromAccountId` INTEGER NOT NULL,
+                            `toAccountId` INTEGER NOT NULL,
+                            `amountPaise` INTEGER NOT NULL,
+                            `timestampMillis` INTEGER NOT NULL,
+                            `note` TEXT NOT NULL,
+                            `isDeleted` INTEGER NOT NULL,
+                            `updatedAt` INTEGER NOT NULL,
+                            FOREIGN KEY(`fromAccountId`) REFERENCES `accounts`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT,
+                            FOREIGN KEY(`toAccountId`) REFERENCES `accounts`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_account_transfers_fromAccountId` ON `account_transfers` (`fromAccountId`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_account_transfers_toAccountId` ON `account_transfers` (`toAccountId`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_account_transfers_timestampMillis` ON `account_transfers` (`timestampMillis`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_account_transfers_isDeleted` ON `account_transfers` (`isDeleted`)")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `savings_goals` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `title` TEXT NOT NULL,
+                            `targetPaise` INTEGER NOT NULL,
+                            `savedPaise` INTEGER NOT NULL,
+                            `targetMonthKey` TEXT,
+                            `iconKey` TEXT NOT NULL,
+                            `colorArgb` INTEGER NOT NULL,
+                            `isCompleted` INTEGER NOT NULL,
+                            `createdAt` INTEGER NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_savings_goals_isCompleted` ON `savings_goals` (`isCompleted`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_savings_goals_targetMonthKey` ON `savings_goals` (`targetMonthKey`)")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `categories` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `name` TEXT NOT NULL COLLATE NOCASE,
+                            `iconKey` TEXT NOT NULL,
+                            `colorArgb` INTEGER NOT NULL,
+                            `isDefault` INTEGER NOT NULL,
+                            `isArchived` INTEGER NOT NULL,
+                            `lastUsedAt` INTEGER NOT NULL,
+                            `sortOrder` INTEGER NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_categories_name` ON `categories` (`name`)")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `people` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `name` TEXT NOT NULL,
+                            `phoneNote` TEXT NOT NULL,
+                            `avatarColorArgb` INTEGER NOT NULL,
+                            `isArchived` INTEGER NOT NULL,
+                            `createdAt` INTEGER NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `transactions` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `totalAmountPaise` INTEGER NOT NULL,
+                            `mySharePaise` INTEGER NOT NULL,
+                            `categoryId` INTEGER NOT NULL,
+                            `timestampMillis` INTEGER NOT NULL,
+                            `note` TEXT NOT NULL,
+                            `paymentMethod` TEXT NOT NULL,
+                            `isShared` INTEGER NOT NULL,
+                            `paidByPersonId` INTEGER,
+                            `isDeleted` INTEGER NOT NULL,
+                            `deletedAt` INTEGER,
+                            `updatedAt` INTEGER NOT NULL,
+                            `accountId` INTEGER,
+                            FOREIGN KEY(`categoryId`) REFERENCES `categories`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT,
+                            FOREIGN KEY(`paidByPersonId`) REFERENCES `people`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_categoryId` ON `transactions` (`categoryId`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_paidByPersonId` ON `transactions` (`paidByPersonId`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_timestampMillis` ON `transactions` (`timestampMillis`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_isDeleted` ON `transactions` (`isDeleted`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_accountId` ON `transactions` (`accountId`)")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `splits` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `transactionId` INTEGER NOT NULL,
+                            `personId` INTEGER,
+                            `sharePaise` INTEGER NOT NULL,
+                            `splitMode` TEXT NOT NULL,
+                            `percentageBasisPoints` INTEGER,
+                            FOREIGN KEY(`transactionId`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                            FOREIGN KEY(`personId`) REFERENCES `people`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_splits_transactionId` ON `splits` (`transactionId`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_splits_personId` ON `splits` (`personId`)")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `ledger_entries` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `personId` INTEGER NOT NULL,
+                            `amountPaise` INTEGER NOT NULL,
+                            `entryType` TEXT NOT NULL,
+                            `sourceTransactionId` INTEGER,
+                            `timestampMillis` INTEGER NOT NULL,
+                            `dueDateMillis` INTEGER,
+                            `note` TEXT NOT NULL,
+                            `isDeleted` INTEGER NOT NULL,
+                            FOREIGN KEY(`personId`) REFERENCES `people`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                            FOREIGN KEY(`sourceTransactionId`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_entries_personId` ON `ledger_entries` (`personId`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_entries_sourceTransactionId` ON `ledger_entries` (`sourceTransactionId`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_entries_timestampMillis` ON `ledger_entries` (`timestampMillis`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_entries_isDeleted` ON `ledger_entries` (`isDeleted`)")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `budgets` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `yearMonth` TEXT NOT NULL,
+                            `categoryId` INTEGER,
+                            `limitPaise` INTEGER NOT NULL,
+                            FOREIGN KEY(`categoryId`) REFERENCES `categories`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_budgets_yearMonth_categoryId` ON `budgets` (`yearMonth`, `categoryId`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_budgets_categoryId` ON `budgets` (`categoryId`)")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `money_received` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `amountPaise` INTEGER NOT NULL,
+                            `source` TEXT NOT NULL,
+                            `paymentMethod` TEXT NOT NULL,
+                            `timestampMillis` INTEGER NOT NULL,
+                            `note` TEXT NOT NULL,
+                            `recurringRuleId` INTEGER,
+                            `isDeleted` INTEGER NOT NULL,
+                            `deletedAt` INTEGER,
+                            `updatedAt` INTEGER NOT NULL,
+                            `accountId` INTEGER
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_money_received_timestampMillis` ON `money_received` (`timestampMillis`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_money_received_source` ON `money_received` (`source`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_money_received_isDeleted` ON `money_received` (`isDeleted`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_money_received_accountId` ON `money_received` (`accountId`)")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `recurring_rules` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `ruleType` TEXT NOT NULL,
+                            `title` TEXT NOT NULL,
+                            `amountPaise` INTEGER NOT NULL,
+                            `categoryId` INTEGER,
+                            `incomeSource` TEXT,
+                            `paymentMethod` TEXT NOT NULL,
+                            `cadence` TEXT NOT NULL,
+                            `dayOfMonth` INTEGER,
+                            `dayOfWeek` INTEGER,
+                            `nextDueMillis` INTEGER NOT NULL,
+                            `note` TEXT NOT NULL,
+                            `isActive` INTEGER NOT NULL,
+                            `lastTriggeredMillis` INTEGER,
+                            `createdAt` INTEGER NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_recurring_rules_isActive` ON `recurring_rules` (`isActive`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_recurring_rules_nextDueMillis` ON `recurring_rules` (`nextDueMillis`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_recurring_rules_ruleType` ON `recurring_rules` (`ruleType`)")
+
+                    db.execSQL("INSERT INTO accounts (id, name, type, openingBalancePaise, iconKey, colorArgb, isDefault, isArchived, sortOrder, createdAt) VALUES (1, 'UPI-1', 'UPI_BANK', 0, 'bank', 0, 1, 0, 1, 1000)")
+                    db.execSQL("INSERT INTO people (id, name, phoneNote, avatarColorArgb, isArchived, createdAt) VALUES (1, 'Asha', '', 0, 0, 1000)")
+                    db.execSQL("INSERT INTO ledger_entries (id, personId, amountPaise, entryType, sourceTransactionId, timestampMillis, dueDateMillis, note, isDeleted) VALUES (1, 1, 50000, 'LENT', NULL, 1000, NULL, 'Historical loan', 0)")
+                }
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            }
+
+            val helper = FrameworkSQLiteOpenHelperFactory().create(
+                SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(callback)
+                    .build()
+            )
+            helper.writableDatabase.close()
+            helper.close()
+
+            val roomDb = androidx.room.Room.databaseBuilder(
+                context,
+                RupeeLedgerDatabase::class.java,
+                dbName
+            )
+                .addMigrations(RupeeLedgerDatabase.MIGRATION_4_5)
+                .build()
+            try {
+                val entry = roomDb.ledgerDao().getAllSync().single()
+                assertTrue("Historical ledger entry accountId must stay NULL", entry.accountId == null)
+                assertTrue(entry.amountPaise == 50000L)
+                assertTrue(entry.note == "Historical loan")
             } finally {
                 roomDb.close()
                 context.deleteDatabase(dbName)

@@ -21,6 +21,7 @@ private val Context.rupeeLedgerDataStore: DataStore<Preferences> by preferencesD
 
 enum class AutoBackupRunStatus {
     NEVER,
+    BACKING_UP,
     SUCCESS,
     RETRYING,
     FAILED
@@ -53,9 +54,12 @@ data class AppPreferences(
     val weeklyAutoBackupEnabled: Boolean = false,
     val autoBackupFolderUri: String? = null,
     val lastBackupTimestampMillis: Long = 0L,
+    val lastVerifiedBackupTimestampMillis: Long = 0L,
+    val hasPendingBackupChanges: Boolean = false,
     val lastAutoBackupStatus: AutoBackupRunStatus = AutoBackupRunStatus.NEVER,
     val lastAutoBackupError: String? = null,
     val lastAutoBackupPrunedCount: Int = 0,
+    val preImportUndoCreatedAtMillis: Long = 0L,
     val recurringRemindersEnabled: Boolean = false,
     val autoRolloverBudgetsEnabled: Boolean = true,
     val rolledOverBudgetMonths: Set<String> = emptySet(),
@@ -86,9 +90,12 @@ class PreferencesRepository(private val context: Context) {
         val WEEKLY_AUTO_BACKUP = booleanPreferencesKey("weekly_auto_backup_enabled")
         val AUTO_BACKUP_URI = stringPreferencesKey("auto_backup_folder_uri")
         val LAST_BACKUP_TS = longPreferencesKey("last_backup_timestamp")
+        val LAST_VERIFIED_BACKUP_TS = longPreferencesKey("last_verified_backup_timestamp")
+        val HAS_PENDING_BACKUP_CHANGES = booleanPreferencesKey("has_pending_backup_changes")
         val LAST_AUTO_BACKUP_STATUS = stringPreferencesKey("last_auto_backup_status")
         val LAST_AUTO_BACKUP_ERROR = stringPreferencesKey("last_auto_backup_error")
         val LAST_AUTO_BACKUP_PRUNED = intPreferencesKey("last_auto_backup_pruned_count")
+        val PRE_IMPORT_UNDO_CREATED_AT = longPreferencesKey("pre_import_undo_created_at")
         val RECURRING_REMINDERS = booleanPreferencesKey("recurring_reminders_enabled")
         val AUTO_ROLLOVER_BUDGETS = booleanPreferencesKey("auto_rollover_budgets_enabled")
         val ROLLED_OVER_MONTHS = stringSetPreferencesKey("rolled_over_budget_months")
@@ -134,9 +141,12 @@ class PreferencesRepository(private val context: Context) {
             weeklyAutoBackupEnabled = prefs[Keys.WEEKLY_AUTO_BACKUP] ?: false,
             autoBackupFolderUri = prefs[Keys.AUTO_BACKUP_URI],
             lastBackupTimestampMillis = prefs[Keys.LAST_BACKUP_TS] ?: 0L,
+            lastVerifiedBackupTimestampMillis = prefs[Keys.LAST_VERIFIED_BACKUP_TS] ?: 0L,
+            hasPendingBackupChanges = prefs[Keys.HAS_PENDING_BACKUP_CHANGES] ?: false,
             lastAutoBackupStatus = backupStatus,
             lastAutoBackupError = prefs[Keys.LAST_AUTO_BACKUP_ERROR],
             lastAutoBackupPrunedCount = prefs[Keys.LAST_AUTO_BACKUP_PRUNED] ?: 0,
+            preImportUndoCreatedAtMillis = prefs[Keys.PRE_IMPORT_UNDO_CREATED_AT] ?: 0L,
             recurringRemindersEnabled = prefs[Keys.RECURRING_REMINDERS] ?: false,
             autoRolloverBudgetsEnabled = prefs[Keys.AUTO_ROLLOVER_BUDGETS] ?: true,
             rolledOverBudgetMonths = prefs[Keys.ROLLED_OVER_MONTHS] ?: emptySet(),
@@ -234,15 +244,30 @@ class PreferencesRepository(private val context: Context) {
         context.rupeeLedgerDataStore.edit { it[Keys.LAST_BACKUP_TS] = timestampMillis }
     }
 
+    suspend fun markPendingBackupChanges(hasPending: Boolean) {
+        context.rupeeLedgerDataStore.edit { it[Keys.HAS_PENDING_BACKUP_CHANGES] = hasPending }
+    }
+
+    suspend fun recordPreImportUndoCreated(createdAtMillis: Long) {
+        context.rupeeLedgerDataStore.edit { it[Keys.PRE_IMPORT_UNDO_CREATED_AT] = createdAtMillis }
+    }
+
+    suspend fun clearPreImportUndo() {
+        context.rupeeLedgerDataStore.edit { it.remove(Keys.PRE_IMPORT_UNDO_CREATED_AT) }
+    }
+
     suspend fun recordAutoBackupResult(
         timestampMillis: Long,
         status: AutoBackupRunStatus,
         errorMessage: String? = null,
-        prunedCount: Int = 0
+        prunedCount: Int = 0,
+        verified: Boolean = false
     ) {
         context.rupeeLedgerDataStore.edit { prefs ->
-            if (status == AutoBackupRunStatus.SUCCESS) {
+            if (status == AutoBackupRunStatus.SUCCESS && verified) {
                 prefs[Keys.LAST_BACKUP_TS] = timestampMillis
+                prefs[Keys.LAST_VERIFIED_BACKUP_TS] = timestampMillis
+                prefs[Keys.HAS_PENDING_BACKUP_CHANGES] = false
             }
             prefs[Keys.LAST_AUTO_BACKUP_STATUS] = status.name
             if (errorMessage.isNullOrBlank()) {

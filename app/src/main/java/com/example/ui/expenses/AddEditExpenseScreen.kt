@@ -100,7 +100,8 @@ fun AddEditExpenseScreen(
     onPercentInputChange: (Long, String) -> Unit,
     onSave: () -> Unit,
     onDelete: () -> Unit,
-    onApplyQuickTemplate: (QuickExpenseTemplate) -> Unit = {}
+    onApplyQuickTemplate: (QuickExpenseTemplate) -> Unit = {},
+    onSelectAccount: (Long) -> Unit = {}
 ) {
     val ledgerColors = LocalLedgerColors.current
     var showKeypad by remember { mutableStateOf(true) }
@@ -342,10 +343,10 @@ fun AddEditExpenseScreen(
                         testTagPrefix = "expense"
                     )
 
-                    // Payment Method Row
+                    // Wallet / Payment Method Row
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Payment Method",
+                            text = if (state.accounts.isNotEmpty()) "Paid from Wallet" else "Payment Method",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -353,13 +354,25 @@ fun AddEditExpenseScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(CategoryVisuals.paymentMethods) { (method, icon) ->
-                                ApplePillChip(
-                                    selected = state.paymentMethod == method,
-                                    onClick = { onSelectPaymentMethod(method) },
-                                    label = method,
-                                    leadingIcon = icon
-                                )
+                            if (state.accounts.isNotEmpty()) {
+                                items(state.accounts, key = { it.id }) { account ->
+                                    val selected = state.selectedAccountId == account.id
+                                    ApplePillChip(
+                                        selected = selected,
+                                        onClick = { onSelectAccount(account.id) },
+                                        label = account.name,
+                                        modifier = Modifier.testTag("expense_wallet_chip_${account.id}")
+                                    )
+                                }
+                            } else {
+                                items(CategoryVisuals.paymentMethods) { (method, icon) ->
+                                    ApplePillChip(
+                                        selected = state.paymentMethod == method,
+                                        onClick = { onSelectPaymentMethod(method) },
+                                        label = method,
+                                        leadingIcon = icon
+                                    )
+                                }
                             }
                         }
                     }

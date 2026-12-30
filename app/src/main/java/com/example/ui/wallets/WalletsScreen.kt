@@ -2,6 +2,7 @@ package com.example.ui.wallets
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,14 +13,17 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountBalance
@@ -36,6 +40,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -47,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,11 +74,16 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.db.AccountEntity
 import com.example.data.db.AccountTransferEntity
 import com.example.data.db.AccountTypes
+import com.example.data.db.LedgerEntryEntity
+import com.example.data.db.MoneyReceivedEntity
+import com.example.data.db.TransactionEntity
 import com.example.data.repository.LedgerRepository
 import com.example.domain.AccountBalanceCalculator
 import com.example.domain.AccountBalanceSummary
+import com.example.domain.LedgerEntryType
 import com.example.domain.MoneyFormatter
 import com.example.ui.components.AppleSectionHeader
+import com.example.ui.components.AppleSheetHeader
 import com.example.ui.components.LedgerCard
 import com.example.ui.components.LedgerDateFormatter
 import com.example.ui.components.LedgerEmptyState
@@ -85,11 +96,23 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+data class WalletTimelineItem(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val signedPaise: Long,
+    val timestampMillis: Long
+)
+
 data class WalletsUiState(
     val isLoading: Boolean = true,
     val walletSummaries: List<AccountBalanceSummary> = emptyList(),
     val totalBalancePaise: Long = 0L,
     val transfers: List<AccountTransferEntity> = emptyList(),
+    val transactions: List<TransactionEntity> = emptyList(),
+    val inflows: List<MoneyReceivedEntity> = emptyList(),
+    val ledgerEntries: List<LedgerEntryEntity> = emptyList(),
+    val unassignedLedgerEntryCount: Int = 0,
     val accountNameMap: Map<Long, String> = emptyMap()
 )
 
@@ -101,19 +124,30 @@ class WalletsViewModel(
         repository.observeActiveAccounts(),
         repository.observeActiveTransactions(),
         repository.observeActiveMoneyReceived(),
-        repository.observeActiveTransfers()
-    ) { accounts, transactions, inflows, transfers ->
+        repository.observeActiveTransfers(),
+        repository.observeAllActiveLedgerEntries()
+    ) { accounts, transactions, inflows, transfers, ledgerEntries ->
         val summaries = AccountBalanceCalculator.calculateBalances(
             accounts = accounts,
             transactions = transactions,
             moneyReceived = inflows,
-            transfers = transfers
+            transfers = transfers,
+            ledgerEntries = ledgerEntries
         )
+        val unassignedCount = ledgerEntries.count { entry ->
+            !entry.isDeleted &&
+                entry.entryType != LedgerEntryType.SHARED_EXPENSE.name &&
+                entry.accountId == null
+        }
         WalletsUiState(
             isLoading = false,
             walletSummaries = summaries,
             totalBalancePaise = AccountBalanceCalculator.totalNetBalancePaise(summaries),
             transfers = transfers,
+            transactions = transactions,
+            inflows = inflows,
+            ledgerEntries = ledgerEntries,
+            unassignedLedgerEntryCount = unassignedCount,
             accountNameMap = accounts.associate { it.id to it.name }
         )
     }.stateIn(
@@ -177,6 +211,25 @@ fun WalletsScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showTransferDialog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<AccountEntity?>(null) }
+    var inspectingAccount by remember { mutableStateOf<AccountBalanceSummary?>(null) }
+
+    inspectingAccount?.let { summary ->
+        val timeline = remember(summary.account.id, state.transactions, state.inflows, state.transfers, state.ledgerEntries) {
+            buildWalletTimeline(
+                accountId = summary.account.id,
+                transactions = state.transactions,
+                inflows = state.inflows,
+                transfers = state.transfers,
+                ledgerEntries = state.ledgerEntries,
+                accountNameMap = state.accountNameMap
+            )
+        }
+        WalletDetailBottomSheet(
+            summary = summary,
+            timeline = timeline,
+            onDismiss = { inspectingAccount = null }
+        )
+    }
 
     if (showAddDialog) {
         AddWalletDialog(
@@ -293,6 +346,24 @@ fun WalletsScreen(
                     }
                 }
 
+                if (state.unassignedLedgerEntryCount > 0) {
+                    item(key = "unassigned_banner") {
+                        LedgerCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("wallets_unassigned_banner"),
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
+                        ) {
+                            Text(
+                                text = "${state.unassignedLedgerEntryCount} historical IOU/settlement ${if (state.unassignedLedgerEntryCount == 1) "entry is" else "entries are"} unassigned to a wallet. Open a person in People to link them without guessing.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                }
+
                 item(key = "wallets_header") {
                     AppleSectionHeader("Your Wallets")
                 }
@@ -305,7 +376,12 @@ fun WalletsScreen(
                         else -> Icons.Rounded.AccountBalanceWallet
                     }
                     val accent = Color(item.account.colorArgb.toInt())
-                    LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                    LedgerCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { inspectingAccount = item }
+                            .testTag("wallet_card_${item.account.id}")
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -576,4 +652,138 @@ private fun TransferDialog(
             OutlinedButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+private fun buildWalletTimeline(
+    accountId: Long,
+    transactions: List<TransactionEntity>,
+    inflows: List<MoneyReceivedEntity>,
+    transfers: List<AccountTransferEntity>,
+    ledgerEntries: List<LedgerEntryEntity>,
+    accountNameMap: Map<Long, String>
+): List<WalletTimelineItem> {
+    val items = mutableListOf<WalletTimelineItem>()
+    transactions.filter { !it.isDeleted && it.accountId == accountId && it.paidByPersonId == null }.forEach { tx ->
+        items += WalletTimelineItem(
+            key = "tx_${tx.id}",
+            title = tx.note.ifBlank { "Expense" },
+            subtitle = if (tx.isShared) "Shared bill paid by you · ${LedgerDateFormatter.formatShortDate(tx.timestampMillis)}"
+            else "Expense · ${LedgerDateFormatter.formatShortDate(tx.timestampMillis)}",
+            signedPaise = -tx.totalAmountPaise,
+            timestampMillis = tx.timestampMillis
+        )
+    }
+    inflows.filter { !it.isDeleted && it.accountId == accountId }.forEach { entry ->
+        items += WalletTimelineItem(
+            key = "in_${entry.id}",
+            title = entry.note.ifBlank { "Money received" },
+            subtitle = "Inflow · ${LedgerDateFormatter.formatShortDate(entry.timestampMillis)}",
+            signedPaise = entry.amountPaise,
+            timestampMillis = entry.timestampMillis
+        )
+    }
+    transfers.filter { !it.isDeleted && (it.fromAccountId == accountId || it.toAccountId == accountId) }.forEach { tr ->
+        val outgoing = tr.fromAccountId == accountId
+        val peerName = accountNameMap[if (outgoing) tr.toAccountId else tr.fromAccountId] ?: "Wallet"
+        items += WalletTimelineItem(
+            key = "tr_${tr.id}_$outgoing",
+            title = if (outgoing) "Transfer to $peerName" else "Transfer from $peerName",
+            subtitle = "Internal transfer · not spend/income · ${LedgerDateFormatter.formatShortDate(tr.timestampMillis)}",
+            signedPaise = if (outgoing) -tr.amountPaise else tr.amountPaise,
+            timestampMillis = tr.timestampMillis
+        )
+    }
+    ledgerEntries.filter {
+        !it.isDeleted &&
+            it.entryType != LedgerEntryType.SHARED_EXPENSE.name &&
+            it.accountId == accountId
+    }.forEach { entry ->
+        val walletDelta = -entry.amountPaise
+        val label = when {
+            entry.entryType == LedgerEntryType.LENT.name -> "Lent · not spend"
+            entry.entryType == LedgerEntryType.BORROWED.name -> "Borrowed · not income"
+            walletDelta >= 0L -> "IOU repayment · not income"
+            else -> "IOU settlement · not spend"
+        }
+        items += WalletTimelineItem(
+            key = "iou_${entry.id}",
+            title = entry.note.ifBlank { label },
+            subtitle = "$label · ${LedgerDateFormatter.formatShortDate(entry.timestampMillis)}",
+            signedPaise = walletDelta,
+            timestampMillis = entry.timestampMillis
+        )
+    }
+    return items.sortedByDescending { it.timestampMillis }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WalletDetailBottomSheet(
+    summary: AccountBalanceSummary,
+    timeline: List<WalletTimelineItem>,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .testTag("wallet_detail_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AppleSheetHeader(
+                title = summary.account.name,
+                subtitle = "Current balance: ${MoneyFormatter.formatPaise(summary.currentBalancePaise, trimZeroPaise = true)}"
+            )
+            Text(
+                text = "Opening ${MoneyFormatter.formatPaise(summary.account.openingBalancePaise, trimZeroPaise = true)} · " +
+                    "IOU movement ${MoneyFormatter.formatPaise(summary.netIouMovementPaise, showSign = true, trimZeroPaise = true)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (timeline.isEmpty()) {
+                Text(
+                    text = "No activity linked to this wallet yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            } else {
+                timeline.take(30).forEach { row ->
+                    LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(row.title, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = row.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = MoneyFormatter.formatPaise(row.signedPaise, showSign = true, trimZeroPaise = true),
+                                style = MoneyRowStyle,
+                                color = if (row.signedPaise >= 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
