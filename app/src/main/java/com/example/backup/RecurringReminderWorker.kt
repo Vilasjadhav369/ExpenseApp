@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Play-compliant daily WorkManager check that notifies the user when recurring expenses
  * or expected monthly allowances are due, without exact-alarm or foreground-service overhead.
+ * Hides rupee amounts and sensitive titles by default and marks notifications VISIBILITY_PRIVATE.
  */
 class RecurringReminderWorker(
     appContext: Context,
@@ -46,7 +47,13 @@ class RecurringReminderWorker(
 
         ensureNotificationChannel(applicationContext)
 
-        val title = if (dueRules.size == 1) {
+        val hideDetails = prefs.hideNotificationAmounts
+        val publicTitle = if (dueRules.size == 1) "1 recurring reminder due" else "${dueRules.size} recurring reminders due"
+        val publicBody = "Open RupeeLedger to review and log."
+
+        val title = if (hideDetails) {
+            publicTitle
+        } else if (dueRules.size == 1) {
             val rule = dueRules.first()
             val prefix = if (RecurringRuleType.fromStorage(rule.ruleType) == RecurringRuleType.MONEY_RECEIVED) {
                 "Allowance due"
@@ -58,7 +65,9 @@ class RecurringReminderWorker(
             "${dueRules.size} recurring items due"
         }
 
-        val body = if (dueRules.size == 1) {
+        val body = if (hideDetails) {
+            publicBody
+        } else if (dueRules.size == 1) {
             val rule = dueRules.first()
             "Tap RupeeLedger to log ${MoneyFormatter.formatPaise(rule.amountPaise, trimZeroPaise = true)} or skip."
         } else {
@@ -73,10 +82,19 @@ class RecurringReminderWorker(
         val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val pendingIntent = PendingIntent.getActivity(applicationContext, 0, openIntent, pendingFlags)
 
+        val publicVersion = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(publicTitle)
+            .setContentText(publicBody)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(body)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
@@ -114,6 +132,7 @@ class RecurringReminderWorker(
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
                     description = "Daily reminders for due recurring bills and expected monthly allowances."
+                    lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
                 }
                 manager.createNotificationChannel(channel)
             }

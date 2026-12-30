@@ -1,5 +1,6 @@
 package com.example.ui.expenses
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -31,7 +32,9 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.KeyboardHide
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -43,6 +46,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -100,9 +104,76 @@ fun AddEditExpenseScreen(
 ) {
     val ledgerColors = LocalLedgerColors.current
     var showKeypad by remember { mutableStateOf(true) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
+
+    val attemptBack: () -> Unit = {
+        if (state.isDirty && !state.savedSuccessfully) {
+            showDiscardDialog = true
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler(enabled = state.isDirty && !state.savedSuccessfully) {
+        showDiscardDialog = true
+    }
 
     LaunchedEffect(state.savedSuccessfully) {
         if (state.savedSuccessfully) onBack()
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("Discard unsaved changes?") },
+            text = { Text("Your edits to this expense will be lost if you go back now.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        onBack()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("expense_discard_confirm_button")
+                ) {
+                    Text("Discard")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) {
+                    Text("Keep Editing")
+                }
+            }
+        )
+    }
+
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Delete this expense?") },
+            text = { Text("This expense and any linked split entries will be removed from your totals.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteDialog = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("expense_delete_confirm_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     Scaffold(
@@ -113,7 +184,7 @@ fun AddEditExpenseScreen(
                     Text(if (state.editingExpenseId != null && state.editingExpenseId > 0L) "Edit Expense" else "Add Expense")
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("expense_back_button")) {
+                    IconButton(onClick = attemptBack, modifier = Modifier.testTag("expense_back_button")) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -126,7 +197,7 @@ fun AddEditExpenseScreen(
                     }
                     if (state.editingExpenseId != null && state.editingExpenseId > 0L) {
                         IconButton(
-                            onClick = onDelete,
+                            onClick = { showDeleteDialog = true },
                             modifier = Modifier.testTag("expense_delete_button")
                         ) {
                             Icon(

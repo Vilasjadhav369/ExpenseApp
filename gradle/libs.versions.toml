@@ -46,6 +46,8 @@ securityCrypto = "1.1.0"
 documentfile = "1.1.0"
 vico = "2.1.2"
 kotlinxSerializationJson = "1.8.1"
+haze = "1.1.1"
+lottieCompose = "6.7.1"
 
 
 [libraries]
@@ -107,6 +109,8 @@ androidx-documentfile = { group = "androidx.documentfile", name = "documentfile"
 vico-compose = { group = "com.patrykandpatrick.vico", name = "compose", version.ref = "vico" }
 vico-compose-m3 = { group = "com.patrykandpatrick.vico", name = "compose-m3", version.ref = "vico" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
+haze = { group = "dev.chrisbanes.haze", name = "haze", version.ref = "haze" }
+lottie-compose = { group = "com.airbnb.android", name = "lottie-compose", version.ref = "lottieCompose" }
 
 
 [plugins]

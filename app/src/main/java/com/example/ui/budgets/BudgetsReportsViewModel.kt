@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.db.BudgetEntity
 import com.example.data.db.CategoryEntity
 import com.example.data.db.MoneyReceivedEntity
+import com.example.data.db.SavingsGoalEntity
 import com.example.data.db.TransactionWithCategory
 import com.example.data.repository.AppPreferences
 import com.example.data.repository.LedgerRepository
@@ -23,6 +24,8 @@ import com.example.domain.MonthlyBudgetSummary
 import com.example.domain.MonthlyCashFlowSummary
 import com.example.domain.MonthlyTrendPoint
 import com.example.domain.SpendAnalyticsEngine
+import com.example.domain.StreakAndSavingsSummary
+import com.example.domain.StreakCalculator
 import com.example.domain.YearMonthKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,6 +41,8 @@ data class BudgetsReportsUiState(
     val summary: MonthlyBudgetSummary? = null,
     val cashFlow: MonthlyCashFlowSummary? = null,
     val insights: MonthInsightsSummary? = null,
+    val streakSummary: StreakAndSavingsSummary? = null,
+    val savingsGoals: List<SavingsGoalEntity> = emptyList(),
     val sixMonthTrend: List<MonthlyTrendPoint> = emptyList(),
     val sixMonthTotalPaise: Long = 0L,
     val sixMonthAveragePaise: Long = 0L,
@@ -58,16 +63,18 @@ class BudgetsReportsViewModel(
         val transactions: List<TransactionWithCategory>,
         val budgets: List<BudgetEntity>,
         val categories: List<CategoryEntity>,
-        val moneyReceived: List<MoneyReceivedEntity>
+        val moneyReceived: List<MoneyReceivedEntity>,
+        val savingsGoals: List<SavingsGoalEntity>
     )
 
     private val budgetsCoreFlow = combine(
         repository.observeActiveTransactionsWithCategory(),
         repository.observeAllBudgets(),
         repository.observeAllCategories(),
-        repository.observeActiveMoneyReceived()
-    ) { transactions, budgets, categories, moneyReceived ->
-        BudgetsCoreData(transactions, budgets, categories, moneyReceived)
+        repository.observeActiveMoneyReceived(),
+        repository.observeAllGoals()
+    ) { transactions, budgets, categories, moneyReceived, goals ->
+        BudgetsCoreData(transactions, budgets, categories, moneyReceived, goals)
     }
 
     init {
@@ -152,6 +159,12 @@ class BudgetsReportsViewModel(
             totalReceivedPaise = cashFlow.totalReceivedPaise,
             overallBudgetLimitPaise = summary.overallBudget.limitPaise
         )
+        val streakSummary = StreakCalculator.calculate(
+            yearMonth = month,
+            transactions = spendRecords,
+            totalReceivedPaise = cashFlow.totalReceivedPaise,
+            totalSpentPaise = cashFlow.totalSpentPaise
+        )
         val trend = BudgetCalculator.calculateSixMonthTrend(
             endMonth = month,
             transactions = spendRecords
@@ -165,6 +178,8 @@ class BudgetsReportsViewModel(
             summary = summary,
             cashFlow = cashFlow,
             insights = insights,
+            streakSummary = streakSummary,
+            savingsGoals = core.savingsGoals,
             sixMonthTrend = trend,
             sixMonthTotalPaise = sixTotal,
             sixMonthAveragePaise = sixAvg,
@@ -203,6 +218,34 @@ class BudgetsReportsViewModel(
             } else {
                 "No budgets found in earlier months"
             }
+        }
+    }
+
+    fun saveSavingsGoal(title: String, targetPaise: Long, savedPaise: Long) {
+        val monthKey = selectedMonthFlow.value.toStorageString()
+        viewModelScope.launch {
+            runCatching {
+                repository.saveSavingsGoal(
+                    title = title,
+                    targetPaise = targetPaise,
+                    savedPaise = savedPaise,
+                    targetMonthKey = monthKey
+                )
+            }.onSuccess {
+                feedbackFlow.value = "Savings goal saved."
+            }
+        }
+    }
+
+    fun contributeSavingsGoal(goalId: Long, deltaPaise: Long) {
+        viewModelScope.launch {
+            repository.contributeSavingsGoal(goalId, deltaPaise)
+        }
+    }
+
+    fun deleteSavingsGoal(goalId: Long) {
+        viewModelScope.launch {
+            repository.deleteSavingsGoal(goalId)
         }
     }
 

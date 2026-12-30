@@ -31,6 +31,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -147,7 +151,8 @@ fun BudgetProgressBar(
     status: BudgetStatus,
     modifier: Modifier = Modifier,
     trackColor: Color = MaterialTheme.colorScheme.surfaceVariant,
-    onHeroSurface: Boolean = false
+    onHeroSurface: Boolean = false,
+    label: String = "Budget progress"
 ) {
     val ledgerColors = LocalLedgerColors.current
     val fillColor = if (onHeroSurface) {
@@ -174,6 +179,12 @@ fun BudgetProgressBar(
         ),
         label = "budget_bar_progress"
     )
+    val statusText = when (status) {
+        BudgetStatus.OVER_BUDGET -> "over budget"
+        BudgetStatus.WARNING -> "approaching limit"
+        BudgetStatus.ON_TRACK -> "on track"
+        BudgetStatus.NO_BUDGET -> "no budget set"
+    }
 
     Box(
         modifier = modifier
@@ -181,6 +192,10 @@ fun BudgetProgressBar(
             .height(9.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(trackColor)
+            .semantics {
+                contentDescription = "$label: $percentUsed percent used, $statusText"
+                progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
+            }
     ) {
         Box(
             modifier = Modifier

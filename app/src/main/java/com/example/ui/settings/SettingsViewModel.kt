@@ -6,12 +6,16 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.backup.AesGcmBackupCrypto
 import com.example.backup.BackupService
 import com.example.backup.RecurringReminderWorker
+import com.example.backup.ValidatedBackup
 import com.example.backup.WeeklyBackupWorker
 import com.example.data.repository.AppPreferences
+import com.example.data.repository.DatabaseSnapshot
 import com.example.data.repository.PreferencesRepository
 import com.example.security.PinManager
+import com.example.security.VaultHealthState
 import com.example.ui.theme.AppThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +32,10 @@ data class SettingsUiState(
     val isError: Boolean = false,
     val isBusy: Boolean = false,
     val newlyGeneratedRecoveryCode: String? = null,
-    val hasAutoBackupPassphrase: Boolean = false
+    val hasAutoBackupPassphrase: Boolean = false,
+    val vaultHealth: VaultHealthState = VaultHealthState.Healthy,
+    val pendingImportPreview: ValidatedBackup? = null,
+    val canRestorePreImportSnapshot: Boolean = false
 )
 
 class SettingsViewModel(
@@ -39,13 +46,16 @@ class SettingsViewModel(
 ) : ViewModel() {
 
     private val localStatus = MutableStateFlow(LocalStatus())
+    private var preImportSnapshot: DatabaseSnapshot? = null
 
     private data class LocalStatus(
         val statusMessage: String? = null,
         val isError: Boolean = false,
         val isBusy: Boolean = false,
         val newlyGeneratedRecoveryCode: String? = null,
-        val hasAutoBackupPassphrase: Boolean = false
+        val hasAutoBackupPassphrase: Boolean = false,
+        val pendingImportPreview: ValidatedBackup? = null,
+        val canRestorePreImportSnapshot: Boolean = false
     )
 
     init {
@@ -64,12 +74,15 @@ class SettingsViewModel(
             isError = status.isError,
             isBusy = status.isBusy,
             newlyGeneratedRecoveryCode = status.newlyGeneratedRecoveryCode,
-            hasAutoBackupPassphrase = status.hasAutoBackupPassphrase
+            hasAutoBackupPassphrase = status.hasAutoBackupPassphrase,
+            vaultHealth = pinManager.vaultHealth,
+            pendingImportPreview = status.pendingImportPreview,
+            canRestorePreImportSnapshot = status.canRestorePreImportSnapshot
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = SettingsUiState()
+        initialValue = SettingsUiState(vaultHealth = pinManager.vaultHealth)
     )
 
     fun clearStatusMessage() {
@@ -81,6 +94,13 @@ class SettingsViewModel(
     }
 
     fun regenerateRecoveryCode() {
+        if (!pinManager.isVaultHealthy) {
+            localStatus.value = localStatus.value.copy(
+                statusMessage = "Secure credential storage is unavailable. Cannot regenerate recovery code.",
+                isError = true
+            )
+            return
+        }
         val code = pinManager.regenerateRecoveryCode()
         localStatus.value = localStatus.value.copy(
             newlyGeneratedRecoveryCode = code,
@@ -93,6 +113,22 @@ class SettingsViewModel(
         viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
     }
 
+    fun setDynamicColorEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setDynamicColorEnabled(enabled) }
+    }
+
+    fun setBudgetAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setBudgetAlertsEnabled(enabled) }
+    }
+
+    fun setMonthEndSummaryEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setMonthEndSummaryEnabled(enabled) }
+    }
+
+    fun replayOnboarding() {
+        viewModelScope.launch { preferencesRepository.setOnboardingCompleted(false) }
+    }
+
     fun setAutoLockDelay(seconds: Int) {
         viewModelScope.launch { preferencesRepository.setAutoLockDelaySeconds(seconds) }
     }
@@ -103,6 +139,10 @@ class SettingsViewModel(
 
     fun setScreenPrivacyEnabled(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setScreenPrivacyEnabled(enabled) }
+    }
+
+    fun setHideNotificationAmounts(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setHideNotificationAmounts(enabled) }
     }
 
     fun setAutoRolloverBudgetsEnabled(enabled: Boolean) {
@@ -120,6 +160,13 @@ class SettingsViewModel(
     }
 
     fun exportEncryptedBackupToUri(uri: Uri, password: String) {
+        if (password.length < AesGcmBackupCrypto.MIN_PASSWORD_LENGTH) {
+            localStatus.value = localStatus.value.copy(
+                statusMessage = "Backup password must be at least ${AesGcmBackupCrypto.MIN_PASSWORD_LENGTH} characters.",
+                isError = true
+            )
+            return
+        }
         viewModelScope.launch {
             localStatus.value = localStatus.value.copy(isBusy = true, statusMessage = null)
             runCatching {
@@ -136,7 +183,7 @@ class SettingsViewModel(
             }.onSuccess {
                 localStatus.value = localStatus.value.copy(
                     isBusy = false,
-                    statusMessage = "Encrypted backup exported successfully.",
+                    statusMessage = "Encrypted backup exported successfully (compact AES-256-GCM format).",
                     isError = false
                 )
             }.onFailure { err ->
@@ -149,9 +196,12 @@ class SettingsViewModel(
         }
     }
 
-    fun importEncryptedBackupFromUri(uri: Uri, password: String) {
+    /**
+     * Step 1 of safe restore: decrypts and semantically validates the backup WITHOUT modifying the DB.
+     */
+    fun prepareEncryptedBackupImport(uri: Uri, password: String) {
         viewModelScope.launch {
-            localStatus.value = localStatus.value.copy(isBusy = true, statusMessage = null)
+            localStatus.value = localStatus.value.copy(isBusy = true, statusMessage = null, pendingImportPreview = null)
             runCatching {
                 val raw = withContext(Dispatchers.IO) {
                     appContext.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)
@@ -159,18 +209,79 @@ class SettingsViewModel(
                         ?: error("Could not read selected backup file.")
                 }
                 withContext(Dispatchers.Default) {
-                    backupService.importEncryptedJson(raw, password)
+                    backupService.decryptAndValidate(raw, password)
                 }
-            }.onSuccess { payload ->
+            }.onSuccess { validated ->
                 localStatus.value = localStatus.value.copy(
                     isBusy = false,
-                    statusMessage = "Restored ${payload.transactions.size} expenses, ${payload.moneyReceived.size} inflows, ${payload.people.size} people, and ${payload.recurringRules.size} reminders.",
+                    pendingImportPreview = validated,
                     isError = false
                 )
             }.onFailure { err ->
                 localStatus.value = localStatus.value.copy(
                     isBusy = false,
-                    statusMessage = err.message ?: "Backup restore failed.",
+                    pendingImportPreview = null,
+                    statusMessage = err.message ?: "Backup validation failed. No existing data was changed.",
+                    isError = true
+                )
+            }
+        }
+    }
+
+    fun cancelPendingBackupImport() {
+        localStatus.value = localStatus.value.copy(pendingImportPreview = null)
+    }
+
+    /**
+     * Step 2 of safe restore: saves an in-memory pre-import safety snapshot and atomically applies
+     * the validated backup payload.
+     */
+    fun confirmPendingBackupImport() {
+        val pending = localStatus.value.pendingImportPreview ?: return
+        viewModelScope.launch {
+            localStatus.value = localStatus.value.copy(isBusy = true, pendingImportPreview = null, statusMessage = null)
+            runCatching {
+                withContext(Dispatchers.Default) {
+                    backupService.applyValidatedBackupWithSnapshot(pending.payload)
+                }
+            }.onSuccess { previousSnapshot ->
+                preImportSnapshot = previousSnapshot
+                localStatus.value = localStatus.value.copy(
+                    isBusy = false,
+                    canRestorePreImportSnapshot = true,
+                    statusMessage = "Restored ${pending.summary.transactionCount} expenses, ${pending.summary.moneyReceivedCount} inflows, ${pending.summary.peopleCount} people, and ${pending.summary.recurringRuleCount} reminders. A safety snapshot of your previous data is ready if you need to undo.",
+                    isError = false
+                )
+            }.onFailure { err ->
+                localStatus.value = localStatus.value.copy(
+                    isBusy = false,
+                    statusMessage = err.message ?: "Backup restore failed. Previous data was kept.",
+                    isError = true
+                )
+            }
+        }
+    }
+
+    fun restorePreImportSnapshot() {
+        val snapshot = preImportSnapshot ?: return
+        viewModelScope.launch {
+            localStatus.value = localStatus.value.copy(isBusy = true, statusMessage = null)
+            runCatching {
+                withContext(Dispatchers.Default) {
+                    backupService.restoreSnapshot(snapshot)
+                }
+            }.onSuccess {
+                preImportSnapshot = null
+                localStatus.value = localStatus.value.copy(
+                    isBusy = false,
+                    canRestorePreImportSnapshot = false,
+                    statusMessage = "Previous data restored from pre-import safety snapshot.",
+                    isError = false
+                )
+            }.onFailure { err ->
+                localStatus.value = localStatus.value.copy(
+                    isBusy = false,
+                    statusMessage = err.message ?: "Could not restore previous snapshot.",
                     isError = true
                 )
             }
@@ -193,7 +304,7 @@ class SettingsViewModel(
             }.onSuccess {
                 localStatus.value = localStatus.value.copy(
                     isBusy = false,
-                    statusMessage = "CSV transactions exported successfully.",
+                    statusMessage = "CSV transactions exported safely (formula-injection protected).",
                     isError = false
                 )
             }.onFailure { err ->
@@ -222,7 +333,7 @@ class SettingsViewModel(
             }.onSuccess {
                 localStatus.value = localStatus.value.copy(
                     isBusy = false,
-                    statusMessage = "Money Received CSV exported successfully.",
+                    statusMessage = "Money Received CSV exported safely (formula-injection protected).",
                     isError = false
                 )
             }.onFailure { err ->
@@ -255,6 +366,20 @@ class SettingsViewModel(
     }
 
     fun onAutoBackupFolderChosen(uri: Uri, passphrase: String) {
+        if (!pinManager.isVaultHealthy) {
+            localStatus.value = localStatus.value.copy(
+                statusMessage = "Secure credential storage is unavailable. Cannot store auto-backup passphrase unencrypted.",
+                isError = true
+            )
+            return
+        }
+        if (passphrase.length < PinManager.MIN_AUTO_BACKUP_PASSPHRASE_LENGTH) {
+            localStatus.value = localStatus.value.copy(
+                statusMessage = "Auto-backup passphrase must be at least ${PinManager.MIN_AUTO_BACKUP_PASSPHRASE_LENGTH} characters.",
+                isError = true
+            )
+            return
+        }
         viewModelScope.launch {
             runCatching {
                 val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -265,7 +390,7 @@ class SettingsViewModel(
             WeeklyBackupWorker.scheduleWeekly(appContext)
             localStatus.value = localStatus.value.copy(
                 hasAutoBackupPassphrase = true,
-                statusMessage = "Weekly encrypted auto-backup scheduled to selected folder.",
+                statusMessage = "Weekly encrypted auto-backup scheduled (retains latest ${WeeklyBackupWorker.MAX_RETAINED_BACKUPS} snapshots).",
                 isError = false
             )
         }
@@ -275,6 +400,13 @@ class SettingsViewModel(
         viewModelScope.launch {
             val prefs = uiState.value.prefs
             if (enabled) {
+                if (!pinManager.isVaultHealthy) {
+                    localStatus.value = localStatus.value.copy(
+                        statusMessage = "Secure credential storage is unavailable.",
+                        isError = true
+                    )
+                    return@launch
+                }
                 if (prefs.autoBackupFolderUri.isNullOrEmpty() || pinManager.getAutoBackupPassphrase().isNullOrEmpty()) {
                     localStatus.value = localStatus.value.copy(
                         statusMessage = "Choose a backup folder and passphrase first.",

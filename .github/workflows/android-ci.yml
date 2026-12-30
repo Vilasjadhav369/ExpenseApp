@@ -45,7 +45,8 @@ jobs:
             --tests "com.example.PaymentDateTimeUtilsTest" \
             --tests "com.example.RecurringScheduleEngineTest" \
             --tests "com.example.BackupPayloadCompatibilityTest" \
-            --tests "com.example.PinManagerTest"
+            --tests "com.example.PinManagerTest" \
+            --tests "com.example.AuditHardeningTest"
 
       - name: Assemble Debug APK
         run: ./gradlew :app:assembleDebug

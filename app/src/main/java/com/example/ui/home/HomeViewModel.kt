@@ -3,10 +3,18 @@ package com.example.ui.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.db.AccountEntity
+import com.example.data.db.AccountTransferEntity
+import com.example.data.db.BudgetEntity
+import com.example.data.db.CategoryEntity
+import com.example.data.db.MoneyReceivedEntity
+import com.example.data.db.PersonWithBalance
 import com.example.data.db.RecurringRuleEntity
 import com.example.data.db.TransactionWithCategory
 import com.example.data.repository.LedgerRepository
 import com.example.data.repository.PreferencesRepository
+import com.example.domain.AccountBalanceCalculator
+import com.example.domain.AccountBalanceSummary
 import com.example.domain.AnalyticsExpenseRecord
 import com.example.domain.BudgetCalculator
 import com.example.domain.BudgetTargetRecord
@@ -26,12 +34,15 @@ import com.example.domain.QuickRepeatEngine
 import com.example.domain.RecurringRuleType
 import com.example.domain.RecurringScheduleEngine
 import com.example.domain.SpendAnalyticsEngine
+import com.example.domain.StreakAndSavingsSummary
+import com.example.domain.StreakCalculator
 import com.example.domain.YearMonthKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -50,7 +61,15 @@ data class HomeUiState(
     val monthlySummary: MonthlyBudgetSummary? = null,
     val cashFlow: MonthlyCashFlowSummary? = null,
     val insights: MonthInsightsSummary? = null,
+    val streakSummary: StreakAndSavingsSummary? = null,
+    val todaySpentPaise: Long = 0L,
+    val todayExpenseCount: Int = 0,
+    val balanceHidden: Boolean = false,
+    val displayName: String = "",
+    val walletSummaries: List<AccountBalanceSummary> = emptyList(),
+    val totalWalletBalancePaise: Long = 0L,
     val quickTemplates: List<QuickExpenseTemplate> = emptyList(),
+    val lastExpenseId: Long? = null,
     val recentTransactions: List<TransactionWithCategory> = emptyList(),
     val peopleSummary: NetLedgerSummary = NetLedgerSummary(0L, 0L, 0L),
     val dueRecurringRules: List<HomeDueRule> = emptyList(),
@@ -66,11 +85,13 @@ class HomeViewModel(
 
     private val selectedMonthFlow = MutableStateFlow(YearMonthKey.now())
     private val feedbackFlow = MutableStateFlow<String?>(null)
+    private val localBalanceHiddenFlow = MutableStateFlow(false)
 
     init {
         viewModelScope.launch {
             val prefsRepo = preferencesRepository ?: return@launch
             val prefs = prefsRepo.preferencesFlow.first()
+            localBalanceHiddenFlow.value = prefs.balanceHidden
             val liveMonth = YearMonthKey.now()
             val monthKey = liveMonth.toStorageString()
             if (prefs.autoRolloverBudgetsEnabled && monthKey !in prefs.rolledOverBudgetMonths) {
@@ -79,6 +100,28 @@ class HomeViewModel(
             }
         }
     }
+
+    private data class LedgerCoreData(
+        val transactions: List<TransactionWithCategory>,
+        val categories: List<CategoryEntity>,
+        val budgets: List<BudgetEntity>,
+        val people: List<PersonWithBalance>
+    )
+
+    private data class WalletCoreData(
+        val accounts: List<AccountEntity>,
+        val transfers: List<AccountTransferEntity>,
+        val rawTransactions: List<com.example.data.db.TransactionEntity>,
+        val inflows: List<MoneyReceivedEntity>
+    )
+
+    private data class UiMetaData(
+        val selectedMonth: YearMonthKey,
+        val activeRules: List<RecurringRuleEntity>,
+        val feedback: String?,
+        val balanceHidden: Boolean,
+        val displayName: String
+    )
 
     private val ledgerCoreFlow = combine(
         repository.observeActiveTransactionsWithCategory(),
@@ -89,23 +132,41 @@ class HomeViewModel(
         LedgerCoreData(transactions, categories, budgets, people)
     }
 
-    private data class LedgerCoreData(
-        val transactions: List<TransactionWithCategory>,
-        val categories: List<com.example.data.db.CategoryEntity>,
-        val budgets: List<com.example.data.db.BudgetEntity>,
-        val people: List<com.example.data.db.PersonWithBalance>
-    )
+    private val walletCoreFlow = combine(
+        repository.observeActiveAccounts(),
+        repository.observeActiveTransfers(),
+        repository.observeActiveTransactions(),
+        repository.observeActiveMoneyReceived()
+    ) { accounts, transfers, rawTx, inflows ->
+        WalletCoreData(accounts, transfers, rawTx, inflows)
+    }
+
+    private val prefsFlow = preferencesRepository?.preferencesFlow ?: flowOf(null)
+
+    private val metaFlow = combine(
+        selectedMonthFlow,
+        repository.observeActiveRecurringRules(),
+        feedbackFlow,
+        prefsFlow,
+        localBalanceHiddenFlow
+    ) { selectedMonth, activeRules, feedback, prefs, localHidden ->
+        UiMetaData(
+            selectedMonth = selectedMonth,
+            activeRules = activeRules,
+            feedback = feedback,
+            balanceHidden = prefs?.balanceHidden ?: localHidden,
+            displayName = prefs?.displayName.orEmpty()
+        )
+    }
 
     val uiState: StateFlow<HomeUiState> = combine(
-        selectedMonthFlow,
         ledgerCoreFlow,
-        repository.observeActiveMoneyReceived(),
-        repository.observeActiveRecurringRules(),
-        feedbackFlow
-    ) { selectedMonth, core, moneyReceived, activeRules, feedback ->
+        walletCoreFlow,
+        metaFlow
+    ) { core, wallets, meta ->
         val nowMillis = System.currentTimeMillis()
         val liveCurrentMonth = YearMonthKey.fromEpochMillis(nowMillis)
-        val clampedMonth = if (selectedMonth > liveCurrentMonth) liveCurrentMonth else selectedMonth
+        val clampedMonth = if (meta.selectedMonth > liveCurrentMonth) liveCurrentMonth else meta.selectedMonth
 
         val spendRecords = core.transactions.map { tx ->
             ExpenseSpendRecord(
@@ -139,7 +200,7 @@ class HomeViewModel(
         val budgetRecords = core.budgets.map { b ->
             BudgetTargetRecord(b.yearMonth, b.categoryId, b.limitPaise)
         }
-        val inflowRecords = moneyReceived.map { entry ->
+        val inflowRecords = wallets.inflows.map { entry ->
             MoneyReceivedRecord(
                 id = entry.id,
                 amountPaise = entry.amountPaise,
@@ -170,6 +231,26 @@ class HomeViewModel(
             referenceNowMillis = nowMillis
         )
 
+        val streakSummary = StreakCalculator.calculate(
+            yearMonth = clampedMonth,
+            transactions = spendRecords,
+            totalReceivedPaise = cashFlow.totalReceivedPaise,
+            totalSpentPaise = cashFlow.totalSpentPaise,
+            nowMillis = nowMillis
+        )
+
+        val todayKey = StreakCalculator.dayKey(nowMillis)
+        val todayTx = core.transactions.filter { StreakCalculator.dayKey(it.timestampMillis) == todayKey }
+        val todaySpentPaise = todayTx.sumOf { it.mySharePaise }
+
+        val walletSummaries = AccountBalanceCalculator.calculateBalances(
+            accounts = wallets.accounts,
+            transactions = wallets.rawTransactions,
+            moneyReceived = wallets.inflows,
+            transfers = wallets.transfers
+        )
+        val totalWalletBalance = AccountBalanceCalculator.totalNetBalancePaise(walletSummaries)
+
         val (monthStart, monthEndExcl) = BudgetCalculator.monthBoundsMillis(clampedMonth)
         val monthRecent = core.transactions
             .filter { tx -> tx.timestampMillis >= monthStart && tx.timestampMillis < monthEndExcl }
@@ -179,7 +260,7 @@ class HomeViewModel(
             core.people.associate { it.id to it.balancePaise }
         )
 
-        val evaluatedRules = activeRules.map { rule ->
+        val evaluatedRules = meta.activeRules.map { rule ->
             HomeDueRule(
                 entity = rule,
                 ruleType = RecurringRuleType.fromStorage(rule.ruleType),
@@ -199,19 +280,35 @@ class HomeViewModel(
             monthlySummary = summary,
             cashFlow = cashFlow,
             insights = insights,
+            streakSummary = streakSummary,
+            todaySpentPaise = todaySpentPaise,
+            todayExpenseCount = todayTx.size,
+            balanceHidden = meta.balanceHidden,
+            displayName = meta.displayName,
+            walletSummaries = walletSummaries,
+            totalWalletBalancePaise = totalWalletBalance,
             quickTemplates = quickTemplates,
+            lastExpenseId = core.transactions.firstOrNull()?.id,
             recentTransactions = monthRecent,
             peopleSummary = peopleSummary,
             dueRecurringRules = dueRules,
-            activeRecurringCount = activeRules.size,
+            activeRecurringCount = meta.activeRules.size,
             nextUpcomingRule = nextUpcoming,
-            feedbackMessage = feedback
+            feedbackMessage = meta.feedback
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = HomeUiState()
     )
+
+    fun toggleBalanceHidden() {
+        val next = !uiState.value.balanceHidden
+        localBalanceHiddenFlow.value = next
+        viewModelScope.launch {
+            preferencesRepository?.setBalanceHidden(next)
+        }
+    }
 
     fun previousMonth() {
         selectedMonthFlow.value = selectedMonthFlow.value.minusMonths(1)

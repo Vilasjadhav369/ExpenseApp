@@ -41,6 +41,87 @@ interface CategoryDao {
 }
 
 @Dao
+interface AccountDao {
+    @Query("SELECT * FROM accounts WHERE isArchived = 0 ORDER BY sortOrder ASC, id ASC")
+    fun observeActiveAccounts(): Flow<List<AccountEntity>>
+
+    @Query("SELECT * FROM accounts ORDER BY sortOrder ASC, id ASC")
+    fun observeAllAccounts(): Flow<List<AccountEntity>>
+
+    @Query("SELECT * FROM accounts ORDER BY id ASC")
+    suspend fun getAllSync(): List<AccountEntity>
+
+    @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): AccountEntity?
+
+    @Query("SELECT COUNT(*) FROM accounts")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(account: AccountEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(accounts: List<AccountEntity>)
+
+    @Update
+    suspend fun update(account: AccountEntity)
+
+    @Query("UPDATE accounts SET isArchived = :archived WHERE id = :id")
+    suspend fun setArchived(id: Long, archived: Boolean)
+
+    @Query("DELETE FROM accounts")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface AccountTransferDao {
+    @Query("SELECT * FROM account_transfers WHERE isDeleted = 0 ORDER BY timestampMillis DESC, id DESC")
+    fun observeActiveTransfers(): Flow<List<AccountTransferEntity>>
+
+    @Query("SELECT * FROM account_transfers ORDER BY id ASC")
+    suspend fun getAllSync(): List<AccountTransferEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(transfer: AccountTransferEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(transfers: List<AccountTransferEntity>)
+
+    @Query("UPDATE account_transfers SET isDeleted = 1, updatedAt = :deletedAt WHERE id = :id")
+    suspend fun softDelete(id: Long, deletedAt: Long)
+
+    @Query("UPDATE account_transfers SET isDeleted = 0, updatedAt = :restoredAt WHERE id = :id")
+    suspend fun restore(id: Long, restoredAt: Long)
+
+    @Query("DELETE FROM account_transfers")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface SavingsGoalDao {
+    @Query("SELECT * FROM savings_goals ORDER BY isCompleted ASC, createdAt DESC, id DESC")
+    fun observeAllGoals(): Flow<List<SavingsGoalEntity>>
+
+    @Query("SELECT * FROM savings_goals ORDER BY id ASC")
+    suspend fun getAllSync(): List<SavingsGoalEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(goal: SavingsGoalEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(goals: List<SavingsGoalEntity>)
+
+    @Update
+    suspend fun update(goal: SavingsGoalEntity)
+
+    @Query("DELETE FROM savings_goals WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM savings_goals")
+    suspend fun deleteAll()
+}
+
+@Dao
 interface PersonDao {
     @Query(
         """
@@ -88,7 +169,7 @@ interface TransactionDao {
         SELECT t.id, t.totalAmountPaise, t.mySharePaise, t.categoryId,
                c.name AS categoryName, c.iconKey AS categoryIconKey, c.colorArgb AS categoryColorArgb,
                t.timestampMillis, t.note, t.paymentMethod, t.isShared,
-               t.paidByPersonId, p.name AS paidByPersonName, t.isDeleted
+               t.paidByPersonId, p.name AS paidByPersonName, t.isDeleted, t.accountId
         FROM transactions t
         INNER JOIN categories c ON c.id = t.categoryId
         LEFT JOIN people p ON p.id = t.paidByPersonId
@@ -281,4 +362,3 @@ interface RecurringRuleDao {
     @Query("DELETE FROM recurring_rules")
     suspend fun deleteAll()
 }
-

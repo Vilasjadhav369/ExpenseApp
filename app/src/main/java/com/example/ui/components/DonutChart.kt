@@ -39,6 +39,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,6 +109,17 @@ fun CategoryDonutChart(
         horizontalArrangement = Arrangement.spacedBy(18.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val chartSummary = remember(slices, totalSpentPaise) {
+            if (slices.isEmpty() || totalSpentPaise <= 0L) {
+                "Spending breakdown chart: no spending recorded"
+            } else {
+                val top = slices.take(3).joinToString(", ") {
+                    "${it.categoryName} ${it.shareBasisPoints / 100} percent"
+                }
+                "Spending breakdown chart, total ${MoneyFormatter.formatPaise(totalSpentPaise, trimZeroPaise = true)}. Top categories: $top"
+            }
+        }
+
         Box(
             modifier = Modifier.size(152.dp),
             contentAlignment = Alignment.Center
@@ -110,6 +127,9 @@ fun CategoryDonutChart(
             Canvas(
                 modifier = Modifier
                     .size(152.dp)
+                    .semantics {
+                        contentDescription = chartSummary
+                    }
                     .pointerInput(segments) {
                         detectTapGestures { offset ->
                             if (segments.isEmpty()) return@detectTapGestures
@@ -234,6 +254,11 @@ fun CategoryDonutChart(
                             if (isSelected) sliceColor.copy(alpha = 0.12f) else Color.Transparent
                         )
                         .minimumInteractiveComponentSize()
+                        .semantics {
+                            this.selected = isSelected
+                            this.role = Role.Button
+                            this.stateDescription = "${slice.shareBasisPoints / 100} percent of spending"
+                        }
                         .clickable {
                             selectedCategoryId = if (isSelected) null else slice.categoryId
                         }

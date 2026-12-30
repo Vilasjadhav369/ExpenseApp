@@ -25,7 +25,8 @@ data class AddEditMoneyReceivedUiState(
     val note: String = "",
     val saveError: String? = null,
     val isSaving: Boolean = false,
-    val savedSuccessfully: Boolean = false
+    val savedSuccessfully: Boolean = false,
+    val isDirty: Boolean = false
 ) {
     val amountPaise: Long
         get() = MoneyFormatter.parseRupeeInputToPaise(amountInput) ?: 0L
@@ -45,6 +46,29 @@ class AddEditMoneyReceivedViewModel(
     )
     val uiState: StateFlow<AddEditMoneyReceivedUiState> = _uiState.asStateFlow()
 
+    private data class ReceivedFormSnapshot(
+        val amountInput: String,
+        val selectedSource: MoneyReceivedSource,
+        val paymentMethod: String,
+        val timestampMillis: Long,
+        val note: String
+    )
+
+    private var baseline: ReceivedFormSnapshot? = null
+
+    private fun snapshotOf(s: AddEditMoneyReceivedUiState) = ReceivedFormSnapshot(
+        amountInput = s.amountInput,
+        selectedSource = s.selectedSource,
+        paymentMethod = s.paymentMethod,
+        timestampMillis = s.timestampMillis,
+        note = s.note
+    )
+
+    private fun withDirtyFlag(s: AddEditMoneyReceivedUiState): AddEditMoneyReceivedUiState {
+        val base = baseline ?: return s.copy(isDirty = s.amountInput.isNotEmpty() || s.note.isNotEmpty())
+        return s.copy(isDirty = snapshotOf(s) != base)
+    }
+
     init {
         when {
             existingEntryId != null && existingEntryId > 0L -> loadExistingEntry(existingEntryId)
@@ -56,14 +80,17 @@ class AddEditMoneyReceivedViewModel(
         viewModelScope.launch {
             val entry = repository.getMoneyReceivedById(id) ?: return@launch
             _uiState.update {
-                it.copy(
+                val updated = it.copy(
                     editingEntryId = entry.id,
                     amountInput = MoneyFormatter.paiseToEditableString(entry.amountPaise),
                     selectedSource = MoneyReceivedSource.fromStorage(entry.source),
                     paymentMethod = entry.paymentMethod,
                     timestampMillis = entry.timestampMillis,
-                    note = entry.note
+                    note = entry.note,
+                    isDirty = false
                 )
+                baseline = snapshotOf(updated)
+                updated
             }
         }
     }
@@ -72,60 +99,71 @@ class AddEditMoneyReceivedViewModel(
         viewModelScope.launch {
             val rule = repository.getRecurringRuleById(ruleId) ?: return@launch
             _uiState.update {
-                it.copy(
+                val updated = it.copy(
                     fromRecurringRuleId = rule.id,
                     recurringRuleTitle = rule.title,
                     amountInput = MoneyFormatter.paiseToEditableString(rule.amountPaise),
                     selectedSource = MoneyReceivedSource.fromStorage(rule.incomeSource),
                     paymentMethod = rule.paymentMethod,
                     timestampMillis = System.currentTimeMillis(),
-                    note = rule.note.ifBlank { rule.title }
+                    note = rule.note.ifBlank { rule.title },
+                    isDirty = true
                 )
+                baseline = snapshotOf(updated)
+                updated
             }
         }
     }
 
     fun onKeypadDigit(digit: Char) {
         _uiState.update {
-            it.copy(
-                amountInput = AmountInputBuffer.appendDigit(it.amountInput, digit),
-                saveError = null
+            withDirtyFlag(
+                it.copy(
+                    amountInput = AmountInputBuffer.appendDigit(it.amountInput, digit),
+                    saveError = null
+                )
             )
         }
     }
 
     fun onKeypadDecimal() {
         _uiState.update {
-            it.copy(
-                amountInput = AmountInputBuffer.appendDecimal(it.amountInput),
-                saveError = null
+            withDirtyFlag(
+                it.copy(
+                    amountInput = AmountInputBuffer.appendDecimal(it.amountInput),
+                    saveError = null
+                )
             )
         }
     }
 
     fun onKeypadBackspace() {
         _uiState.update {
-            it.copy(
-                amountInput = AmountInputBuffer.backspace(it.amountInput),
-                saveError = null
+            withDirtyFlag(
+                it.copy(
+                    amountInput = AmountInputBuffer.backspace(it.amountInput),
+                    saveError = null
+                )
             )
         }
     }
 
     fun selectSource(source: MoneyReceivedSource) {
-        _uiState.update { it.copy(selectedSource = source, saveError = null) }
+        _uiState.update { withDirtyFlag(it.copy(selectedSource = source, saveError = null)) }
     }
 
     fun selectPaymentMethod(method: String) {
-        _uiState.update { it.copy(paymentMethod = method) }
+        _uiState.update { withDirtyFlag(it.copy(paymentMethod = method)) }
     }
 
     fun setDateMillis(utcDateMillis: Long) {
         _uiState.update { state ->
-            state.copy(
-                timestampMillis = PaymentDateTimeUtils.mergeUtcDatePreservingLocalTime(
-                    currentMillis = state.timestampMillis,
-                    selectedUtcDateMillis = utcDateMillis
+            withDirtyFlag(
+                state.copy(
+                    timestampMillis = PaymentDateTimeUtils.mergeUtcDatePreservingLocalTime(
+                        currentMillis = state.timestampMillis,
+                        selectedUtcDateMillis = utcDateMillis
+                    )
                 )
             )
         }
@@ -133,18 +171,20 @@ class AddEditMoneyReceivedViewModel(
 
     fun setTimeOfDay(hour24: Int, minute: Int) {
         _uiState.update { state ->
-            state.copy(
-                timestampMillis = PaymentDateTimeUtils.mergeLocalTimePreservingDate(
-                    currentMillis = state.timestampMillis,
-                    hour24 = hour24,
-                    minute = minute
+            withDirtyFlag(
+                state.copy(
+                    timestampMillis = PaymentDateTimeUtils.mergeLocalTimePreservingDate(
+                        currentMillis = state.timestampMillis,
+                        hour24 = hour24,
+                        minute = minute
+                    )
                 )
             )
         }
     }
 
     fun setNote(note: String) {
-        _uiState.update { it.copy(note = note) }
+        _uiState.update { withDirtyFlag(it.copy(note = note)) }
     }
 
     fun deleteEditingEntry() {

@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -39,8 +41,11 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,13 +68,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.backup.AesGcmBackupCrypto
 import com.example.backup.RecurringReminderWorker
+import com.example.backup.ValidatedBackup
+import com.example.backup.WeeklyBackupWorker
+import com.example.data.repository.AutoBackupRunStatus
+import com.example.security.VaultHealthState
 import com.example.ui.components.AppleDisclosureChevron
 import com.example.ui.components.AppleInsetDivider
 import com.example.ui.components.AppleLargeTitleHeader
@@ -79,6 +88,7 @@ import com.example.ui.components.CupertinoSegmentedControl
 import com.example.ui.components.LedgerCard
 import com.example.ui.components.LedgerDateFormatter
 import com.example.ui.components.SquircleIconBadge
+import com.example.ui.security.SensitiveClipboardHelper
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.MoneyTitleStyle
 import java.text.SimpleDateFormat
@@ -97,6 +107,7 @@ fun SettingsScreen(
     onOpenRecurringRules: () -> Unit,
     onOpenMoneyReceived: () -> Unit,
     onToggleRecurringReminders: (Boolean) -> Unit,
+    onToggleHideNotificationAmounts: (Boolean) -> Unit = {},
     onChangePin: () -> Unit,
     onLockNow: () -> Unit,
     onRegenerateRecovery: () -> Unit,
@@ -107,11 +118,20 @@ fun SettingsScreen(
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onExportEncryptedBackup: (Uri, String) -> Unit,
     onImportEncryptedBackup: (Uri, String) -> Unit,
+    onConfirmPendingBackupImport: () -> Unit = {},
+    onCancelPendingBackupImport: () -> Unit = {},
+    onRestorePreImportSnapshot: () -> Unit = {},
     onExportCsv: (Uri) -> Unit,
     onExportMoneyReceivedCsv: (Uri) -> Unit,
     onAutoBackupFolderSelected: (Uri, String) -> Unit,
     onToggleWeeklyAutoBackup: (Boolean) -> Unit,
-    onToggleAutoRolloverBudgets: (Boolean) -> Unit = {}
+    onToggleAutoRolloverBudgets: (Boolean) -> Unit = {},
+    onToggleDynamicColor: (Boolean) -> Unit = {},
+    onToggleBudgetAlerts: (Boolean) -> Unit = {},
+    onToggleMonthEndSummary: (Boolean) -> Unit = {},
+    onOpenWallets: () -> Unit = {},
+    onOpenDataHealth: () -> Unit = {},
+    onReplayOnboarding: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var passwordDialogPurpose by remember { mutableStateOf(PasswordDialogPurpose.NONE) }
@@ -128,7 +148,7 @@ fun SettingsScreen(
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        if (uri != null && pendingPassword.length >= 6) {
+        if (uri != null && pendingPassword.length >= AesGcmBackupCrypto.MIN_PASSWORD_LENGTH) {
             onExportEncryptedBackup(uri, pendingPassword)
         }
         pendingPassword = ""
@@ -199,8 +219,16 @@ fun SettingsScreen(
         )
     }
 
+    state.pendingImportPreview?.let { preview ->
+        BackupImportPreviewSheet(
+            validated = preview,
+            onDismiss = onCancelPendingBackupImport,
+            onConfirmReplace = onConfirmPendingBackupImport
+        )
+    }
+
     state.newlyGeneratedRecoveryCode?.let { newCode ->
-        val clipboard = LocalClipboardManager.current
+        var copied by remember(newCode) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = onDismissRecoveryDialog,
             title = { Text("New Recovery Code") },
@@ -219,10 +247,13 @@ fun SettingsScreen(
                         style = MoneyTitleStyle,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    OutlinedButton(onClick = { clipboard.setText(AnnotatedString(newCode)) }) {
+                    OutlinedButton(onClick = {
+                        SensitiveClipboardHelper.copySensitive(context, "RupeeLedger Recovery Code", newCode)
+                        copied = true
+                    }) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.size(6.dp))
-                        Text("Copy Code")
+                        Text(if (copied) "Copied (clears in 60s)" else "Copy Code")
                     }
                 }
             },
@@ -265,6 +296,42 @@ fun SettingsScreen(
                     }
                 }
 
+                if (state.vaultHealth is VaultHealthState.Degraded) {
+                    item(key = "vault_warning_banner") {
+                        LedgerCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_vault_warning_banner"),
+                            containerColor = MaterialTheme.colorScheme.errorContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = "Vault warning",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Secure Credential Storage Degraded",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    Text(
+                                        text = "EncryptedSharedPreferences is unavailable (${state.vaultHealth.reason}). Auto-backup passphrase storage is disabled rather than falling back to plaintext.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (state.statusMessage != null) {
                     item(key = "status_banner") {
                         LedgerCard(
@@ -275,21 +342,33 @@ fun SettingsScreen(
                                 MaterialTheme.colorScheme.primaryContainer
                             }
                         ) {
-                            Text(
-                                text = state.statusMessage,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (state.isError) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                },
-                                modifier = Modifier.padding(14.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = state.statusMessage,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (state.isError) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    }
+                                )
+                                if (state.canRestorePreImportSnapshot) {
+                                    OutlinedButton(
+                                        onClick = onRestorePreImportSnapshot,
+                                        modifier = Modifier.testTag("settings_restore_pre_import_button")
+                                    ) {
+                                        Text("Restore Previous Data (Undo)")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                // Appearance Section (Prominent Light-First Theme Switcher)
+                // Appearance Section (System Default + Material You Option)
                 item(key = "appearance_section") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         AppleSectionHeader("Appearance")
@@ -302,7 +381,7 @@ fun SettingsScreen(
                             ) {
                                 Text("Theme", style = MaterialTheme.typography.titleSmall)
                                 CupertinoSegmentedControl(
-                                    items = listOf(AppThemeMode.LIGHT, AppThemeMode.SYSTEM, AppThemeMode.DARK),
+                                    items = listOf(AppThemeMode.SYSTEM, AppThemeMode.LIGHT, AppThemeMode.DARK),
                                     selectedItem = state.prefs.themeMode,
                                     onSelect = onSelectThemeMode,
                                     labelProvider = { mode ->
@@ -313,6 +392,19 @@ fun SettingsScreen(
                                         }
                                     },
                                     testTagProvider = { mode -> "settings_theme_${mode.name.lowercase()}" }
+                                )
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                AppleInsetDivider(startIndent = 16.dp)
+                                SettingsSwitchRow(
+                                    icon = Icons.Rounded.Autorenew,
+                                    iconTint = MaterialTheme.colorScheme.primary,
+                                    title = "Material You (Dynamic Color)",
+                                    subtitle = "Adapt accent palette to your wallpaper (Android 12+)",
+                                    checked = state.prefs.dynamicColorEnabled,
+                                    enabled = true,
+                                    onCheckedChange = onToggleDynamicColor,
+                                    testTag = "settings_dynamic_color_switch"
                                 )
                             }
                         }
@@ -328,7 +420,7 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.LockReset,
                                 iconTint = MaterialTheme.colorScheme.primary,
                                 title = "Change PIN",
-                                subtitle = "Update your 4–6 digit PBKDF2-protected PIN",
+                                subtitle = "Casual in-app access gate (salted PBKDF2 hash)",
                                 onClick = onChangePin,
                                 testTag = "settings_change_pin"
                             )
@@ -357,7 +449,7 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.Security,
                                 iconTint = MaterialTheme.colorScheme.secondary,
                                 title = "Screen Privacy (FLAG_SECURE)",
-                                subtitle = "Block screenshots and hide preview in Recents",
+                                subtitle = "Block screenshots and hide preview in Recents (default ON)",
                                 checked = state.prefs.screenPrivacyEnabled,
                                 enabled = true,
                                 onCheckedChange = onToggleScreenPrivacy,
@@ -386,6 +478,13 @@ fun SettingsScreen(
                                 )
                             }
                             AppleInsetDivider(startIndent = 64.dp)
+                            Text(
+                                text = "Privacy note: RupeeLedger has zero internet permission and stores data strictly on this device. PIN/biometric lock guards casual in-app access; the local Room database is not encrypted at rest. Use encrypted .rlbak backups for encrypted exports.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                            )
+                            AppleInsetDivider(startIndent = 64.dp)
                             SettingsActionRow(
                                 icon = Icons.Rounded.Lock,
                                 iconTint = MaterialTheme.colorScheme.error,
@@ -403,6 +502,24 @@ fun SettingsScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         AppleSectionHeader("Money Received & Reminders")
                         LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                            SettingsActionRow(
+                                icon = Icons.Rounded.AccountBalanceWallet,
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                title = "Wallets & Transfers",
+                                subtitle = "Cash, UPI / Bank, Card balances & internal transfers",
+                                onClick = onOpenWallets,
+                                testTag = "settings_open_wallets"
+                            )
+                            AppleInsetDivider(startIndent = 64.dp)
+                            SettingsActionRow(
+                                icon = Icons.Rounded.Security,
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                title = "Data Health & Storage",
+                                subtitle = "DB size, record counts, vault health & security summary",
+                                onClick = onOpenDataHealth,
+                                testTag = "settings_open_data_health"
+                            )
+                            AppleInsetDivider(startIndent = 64.dp)
                             SettingsActionRow(
                                 icon = Icons.Rounded.AccountBalanceWallet,
                                 iconTint = MaterialTheme.colorScheme.primary,
@@ -441,6 +558,17 @@ fun SettingsScreen(
                             )
                             AppleInsetDivider(startIndent = 64.dp)
                             SettingsSwitchRow(
+                                icon = Icons.Rounded.VisibilityOff,
+                                iconTint = MaterialTheme.colorScheme.secondary,
+                                title = "Hide Amounts in Notifications",
+                                subtitle = "Keep rupee amounts and item names private on lock screen",
+                                checked = state.prefs.hideNotificationAmounts,
+                                enabled = true,
+                                onCheckedChange = onToggleHideNotificationAmounts,
+                                testTag = "settings_hide_notification_amounts_switch"
+                            )
+                            AppleInsetDivider(startIndent = 64.dp)
+                            SettingsSwitchRow(
                                 icon = Icons.Rounded.Autorenew,
                                 iconTint = MaterialTheme.colorScheme.primary,
                                 title = "Auto-Rollover Budgets",
@@ -449,6 +577,37 @@ fun SettingsScreen(
                                 enabled = true,
                                 onCheckedChange = onToggleAutoRolloverBudgets,
                                 testTag = "settings_auto_rollover_budgets_switch"
+                            )
+                            AppleInsetDivider(startIndent = 64.dp)
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.NotificationsActive,
+                                iconTint = MaterialTheme.colorScheme.tertiary,
+                                title = "Budget Alerts (80% & 100%)",
+                                subtitle = "Local alert when monthly spending crosses thresholds",
+                                checked = state.prefs.budgetAlertsEnabled,
+                                enabled = true,
+                                onCheckedChange = onToggleBudgetAlerts,
+                                testTag = "settings_budget_alerts_switch"
+                            )
+                            AppleInsetDivider(startIndent = 64.dp)
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.NotificationsActive,
+                                iconTint = MaterialTheme.colorScheme.secondary,
+                                title = "Month-End Summary Alert",
+                                subtitle = "Gentle reminder to view your monthly report card",
+                                checked = state.prefs.monthEndSummaryEnabled,
+                                enabled = true,
+                                onCheckedChange = onToggleMonthEndSummary,
+                                testTag = "settings_month_end_summary_switch"
+                            )
+                            AppleInsetDivider(startIndent = 64.dp)
+                            SettingsActionRow(
+                                icon = Icons.Rounded.Autorenew,
+                                iconTint = MaterialTheme.colorScheme.secondary,
+                                title = "Replay Welcome Guide",
+                                subtitle = "Show the 3-step onboarding flow again",
+                                onClick = onReplayOnboarding,
+                                testTag = "settings_replay_onboarding"
                             )
                         }
                     }
@@ -463,7 +622,7 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.FileUpload,
                                 iconTint = MaterialTheme.colorScheme.primary,
                                 title = "Export Encrypted Backup",
-                                subtitle = "AES-256-GCM password-protected JSON snapshot",
+                                subtitle = "Compact AES-256-GCM snapshot (min 10-char password)",
                                 onClick = { passwordDialogPurpose = PasswordDialogPurpose.EXPORT_BACKUP },
                                 testTag = "settings_export_backup"
                             )
@@ -472,7 +631,7 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.FileDownload,
                                 iconTint = MaterialTheme.colorScheme.primary,
                                 title = "Restore Encrypted Backup",
-                                subtitle = "Verify password and replace local data atomically",
+                                subtitle = "Validate, preview counts, and snapshot current data first",
                                 onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
                                 testTag = "settings_import_backup"
                             )
@@ -481,7 +640,7 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.TableChart,
                                 iconTint = MaterialTheme.colorScheme.secondary,
                                 title = "Export Transactions CSV",
-                                subtitle = "Spreadsheet-ready expenses export",
+                                subtitle = "Formula-safe spreadsheet expenses export",
                                 onClick = {
                                     val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
                                     exportCsvLauncher.launch("rupeeledger_expenses_$stamp.csv")
@@ -493,7 +652,7 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.TableChart,
                                 iconTint = MaterialTheme.colorScheme.secondary,
                                 title = "Export Money Received CSV",
-                                subtitle = "Spreadsheet-ready inflows export",
+                                subtitle = "Formula-safe spreadsheet inflows export",
                                 onClick = {
                                     val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
                                     exportMoneyReceivedCsvLauncher.launch("rupeeledger_received_$stamp.csv")
@@ -528,15 +687,42 @@ fun SettingsScreen(
                                         Column {
                                             Text("Weekly Auto-Backup", style = MaterialTheme.typography.titleSmall)
                                             val lastLabel = if (state.prefs.lastBackupTimestampMillis > 0L) {
-                                                "Last backup: ${LedgerDateFormatter.formatShortDate(state.prefs.lastBackupTimestampMillis)}"
+                                                "Last success: ${LedgerDateFormatter.formatShortDate(state.prefs.lastBackupTimestampMillis)} · keeps latest ${WeeklyBackupWorker.MAX_RETAINED_BACKUPS}"
                                             } else {
-                                                "Saves encrypted .rlbak weekly via WorkManager"
+                                                "Saves encrypted .rlbak weekly (keeps latest ${WeeklyBackupWorker.MAX_RETAINED_BACKUPS})"
                                             }
                                             Text(
                                                 text = lastLabel,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
+                                            when (state.prefs.lastAutoBackupStatus) {
+                                                AutoBackupRunStatus.FAILED -> {
+                                                    Text(
+                                                        text = "Last run failed: ${state.prefs.lastAutoBackupError ?: "Check folder permissions."}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.testTag("settings_autobackup_status_error")
+                                                    )
+                                                }
+                                                AutoBackupRunStatus.RETRYING -> {
+                                                    Text(
+                                                        text = "Retrying: ${state.prefs.lastAutoBackupError ?: "Backup folder busy."}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.tertiary
+                                                    )
+                                                }
+                                                AutoBackupRunStatus.SUCCESS -> {
+                                                    if (state.prefs.lastAutoBackupPrunedCount > 0) {
+                                                        Text(
+                                                            text = "Pruned ${state.prefs.lastAutoBackupPrunedCount} old snapshot(s).",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                                AutoBackupRunStatus.NEVER -> Unit
+                                            }
                                         }
                                     }
                                     Switch(
@@ -547,6 +733,7 @@ fun SettingsScreen(
                                 }
                                 OutlinedButton(
                                     onClick = { autoBackupFolderLauncher.launch(null) },
+                                    enabled = state.vaultHealth is VaultHealthState.Healthy,
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -658,6 +845,115 @@ private fun SettingsSwitchRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun BackupImportPreviewSheet(
+    validated: ValidatedBackup,
+    onDismiss: () -> Unit,
+    onConfirmReplace: () -> Unit
+) {
+    val summary = validated.summary
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .testTag("backup_import_preview_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AppleSheetHeader(
+                title = "Confirm Backup Restore",
+                subtitle = "Backup validated (schema v${summary.schemaVersion}, exported ${LedgerDateFormatter.formatShortDate(summary.exportedAtMillis)})."
+            )
+
+            LedgerCard(
+                modifier = Modifier.fillMaxWidth(),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PreviewStatRow("Categories", summary.categoryCount.toString())
+                    PreviewStatRow("Expenses", "${summary.activeTransactionCount} active (${summary.transactionCount} total)")
+                    PreviewStatRow("People & IOUs", "${summary.peopleCount} people · ${summary.ledgerEntryCount} entries")
+                    PreviewStatRow("Money Received", summary.moneyReceivedCount.toString())
+                    PreviewStatRow("Budgets", summary.budgetCount.toString())
+                    PreviewStatRow("Recurring Rules", summary.recurringRuleCount.toString())
+                    if (summary.earliestActivityMillis != null && summary.latestActivityMillis != null) {
+                        PreviewStatRow(
+                            "Date Span",
+                            "${LedgerDateFormatter.formatShortDate(summary.earliestActivityMillis)} – ${LedgerDateFormatter.formatShortDate(summary.latestActivityMillis)}"
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "Confirming will atomically replace your current local data. A safety snapshot of your current data will be kept so you can undo immediately after restoring.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("backup_import_cancel_button")
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = onConfirmReplace,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("backup_import_confirm_button")
+                ) {
+                    Text("Replace Data")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewStatRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun BackupPasswordSheet(
     purpose: PasswordDialogPurpose,
     onDismiss: () -> Unit,
@@ -666,7 +962,12 @@ private fun BackupPasswordSheet(
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     val needsConfirm = purpose != PasswordDialogPurpose.IMPORT_BACKUP
-    val valid = password.length >= 6 && (!needsConfirm || password == confirmPassword)
+    val minLength = if (needsConfirm) {
+        AesGcmBackupCrypto.MIN_PASSWORD_LENGTH
+    } else {
+        AesGcmBackupCrypto.LEGACY_MIN_PASSWORD_LENGTH
+    }
+    val valid = password.length >= minLength && (!needsConfirm || password == confirmPassword)
 
     val title = when (purpose) {
         PasswordDialogPurpose.EXPORT_BACKUP -> "Set Backup Password"
@@ -693,9 +994,9 @@ private fun BackupPasswordSheet(
             AppleSheetHeader(
                 title = title,
                 subtitle = if (needsConfirm) {
-                    "Choose a strong password (at least 6 characters). You will need it to decrypt and restore your backup."
+                    "Choose a strong password (at least $minLength characters). You will need it to decrypt and restore your backup."
                 } else {
-                    "Enter the password used to encrypt this backup file."
+                    "Enter the password used to encrypt this backup file (legacy 6+ char backups supported)."
                 }
             )
             OutlinedTextField(

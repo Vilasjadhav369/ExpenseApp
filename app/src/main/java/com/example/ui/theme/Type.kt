@@ -23,18 +23,18 @@ val MoneyMonoFontFamily = FontFamily(
 val MoneyHeroStyle = TextStyle(
     fontFamily = MoneyMonoFontFamily,
     fontWeight = FontWeight.Bold,
-    fontSize = 34.sp,
-    lineHeight = 40.sp,
-    letterSpacing = (-0.8).sp,
+    fontSize = 40.sp,
+    lineHeight = 46.sp,
+    letterSpacing = (-1.2).sp,
     fontFeatureSettings = "tnum"
 )
 
 val MoneyTitleStyle = TextStyle(
     fontFamily = MoneyMonoFontFamily,
     fontWeight = FontWeight.SemiBold,
-    fontSize = 19.sp,
-    lineHeight = 24.sp,
-    letterSpacing = (-0.3).sp,
+    fontSize = 20.sp,
+    lineHeight = 26.sp,
+    letterSpacing = (-0.4).sp,
     fontFeatureSettings = "tnum"
 )
 
@@ -53,6 +53,14 @@ val MoneyCaptionStyle = TextStyle(
     fontSize = 12.sp,
     lineHeight = 16.sp,
     fontFeatureSettings = "tnum"
+)
+
+val SectionHeaderStyle = TextStyle(
+    fontFamily = BodyFontFamily,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 12.sp,
+    lineHeight = 16.sp,
+    letterSpacing = 1.1.sp
 )
 
 val RupeeLedgerTypography = Typography(
@@ -80,8 +88,8 @@ val RupeeLedgerTypography = Typography(
     titleLarge = TextStyle(
         fontFamily = DisplayFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 19.sp,
-        lineHeight = 24.sp,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
         letterSpacing = (-0.2).sp
     ),
     titleMedium = TextStyle(
@@ -94,31 +102,31 @@ val RupeeLedgerTypography = Typography(
     titleSmall = TextStyle(
         fontFamily = BodyFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
+        fontSize = 15.sp,
         lineHeight = 20.sp
     ),
     bodyLarge = TextStyle(
         fontFamily = BodyFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 22.sp
+        fontSize = 16.sp,
+        lineHeight = 24.sp
     ),
     bodyMedium = TextStyle(
         fontFamily = BodyFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp
+        fontSize = 15.sp,
+        lineHeight = 22.sp
     ),
     bodySmall = TextStyle(
         fontFamily = BodyFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 16.sp
+        fontSize = 13.sp,
+        lineHeight = 18.sp
     ),
     labelLarge = TextStyle(
         fontFamily = BodyFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 13.sp,
+        fontSize = 14.sp,
         lineHeight = 18.sp,
         letterSpacing = 0.1.sp
     ),
@@ -130,9 +138,9 @@ val RupeeLedgerTypography = Typography(
     ),
     labelSmall = TextStyle(
         fontFamily = BodyFontFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
-        letterSpacing = 0.2.sp
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.6.sp
     )
 )

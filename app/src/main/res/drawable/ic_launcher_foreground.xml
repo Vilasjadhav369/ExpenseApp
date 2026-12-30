@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_rupeeledger_foreground_1795293902945"
+        android:drawable="@drawable/rupeeledger_monogram_fg"
         android:gravity="center" />
 </layer-list>

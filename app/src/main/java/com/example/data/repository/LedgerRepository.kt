@@ -1,6 +1,9 @@
 package com.example.data.repository
 
 import androidx.room.withTransaction
+import com.example.data.db.AccountEntity
+import com.example.data.db.AccountTransferEntity
+import com.example.data.db.AccountTypes
 import com.example.data.db.BudgetEntity
 import com.example.data.db.CategoryEntity
 import com.example.data.db.LedgerEntryEntity
@@ -9,6 +12,7 @@ import com.example.data.db.PersonEntity
 import com.example.data.db.PersonWithBalance
 import com.example.data.db.RecurringRuleEntity
 import com.example.data.db.RupeeLedgerDatabase
+import com.example.data.db.SavingsGoalEntity
 import com.example.data.db.SplitEntity
 import com.example.data.db.TransactionEntity
 import com.example.data.db.TransactionWithCategory
@@ -32,7 +36,23 @@ data class DatabaseSnapshot(
     val ledgerEntries: List<LedgerEntryEntity>,
     val budgets: List<BudgetEntity>,
     val moneyReceived: List<MoneyReceivedEntity> = emptyList(),
-    val recurringRules: List<RecurringRuleEntity> = emptyList()
+    val recurringRules: List<RecurringRuleEntity> = emptyList(),
+    val accounts: List<AccountEntity> = emptyList(),
+    val accountTransfers: List<AccountTransferEntity> = emptyList(),
+    val savingsGoals: List<SavingsGoalEntity> = emptyList()
+)
+
+data class DataHealthStats(
+    val categoryCount: Int = 0,
+    val accountCount: Int = 0,
+    val transferCount: Int = 0,
+    val transactionCount: Int = 0,
+    val moneyReceivedCount: Int = 0,
+    val peopleCount: Int = 0,
+    val ledgerEntryCount: Int = 0,
+    val budgetCount: Int = 0,
+    val recurringRuleCount: Int = 0,
+    val savingsGoalCount: Int = 0
 )
 
 data class EditableExpenseData(
@@ -44,6 +64,9 @@ class LedgerRepository(
     private val db: RupeeLedgerDatabase
 ) {
     private val categoryDao = db.categoryDao()
+    private val accountDao = db.accountDao()
+    private val accountTransferDao = db.accountTransferDao()
+    private val savingsGoalDao = db.savingsGoalDao()
     private val personDao = db.personDao()
     private val transactionDao = db.transactionDao()
     private val splitDao = db.splitDao()
@@ -54,6 +77,10 @@ class LedgerRepository(
 
     fun observeActiveCategories(): Flow<List<CategoryEntity>> = categoryDao.observeActiveCategories()
     fun observeAllCategories(): Flow<List<CategoryEntity>> = categoryDao.observeAllCategories()
+    fun observeActiveAccounts(): Flow<List<AccountEntity>> = accountDao.observeActiveAccounts()
+    fun observeAllAccounts(): Flow<List<AccountEntity>> = accountDao.observeAllAccounts()
+    fun observeActiveTransfers(): Flow<List<AccountTransferEntity>> = accountTransferDao.observeActiveTransfers()
+    fun observeAllGoals(): Flow<List<SavingsGoalEntity>> = savingsGoalDao.observeAllGoals()
     fun observeActivePeopleWithBalances(): Flow<List<PersonWithBalance>> = personDao.observeActivePeopleWithBalances()
     fun observePerson(personId: Long): Flow<PersonEntity?> = personDao.observePersonById(personId)
     fun observeActiveTransactionsWithCategory(): Flow<List<TransactionWithCategory>> =
@@ -71,6 +98,139 @@ class LedgerRepository(
 
     suspend fun ensureSeeded() {
         db.ensureDefaultCategoriesSeeded()
+    }
+
+    // --- Accounts / Wallets & Internal Transfers ---
+
+    suspend fun addAccount(
+        name: String,
+        type: String,
+        openingBalancePaise: Long,
+        iconKey: String = AccountTypes.defaultIconKey(type),
+        colorArgb: Long = AccountTypes.defaultColorArgb(type)
+    ): Long {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "Wallet name cannot be empty." }
+        return accountDao.insert(
+            AccountEntity(
+                name = cleanName,
+                type = type,
+                openingBalancePaise = openingBalancePaise,
+                iconKey = iconKey,
+                colorArgb = colorArgb,
+                isDefault = false,
+                isArchived = false,
+                sortOrder = 50
+            )
+        )
+    }
+
+    suspend fun updateAccount(account: AccountEntity) {
+        val cleanName = account.name.trim()
+        require(cleanName.isNotEmpty()) { "Wallet name cannot be empty." }
+        accountDao.update(account.copy(name = cleanName))
+    }
+
+    suspend fun archiveAccount(accountId: Long, archived: Boolean) {
+        accountDao.setArchived(accountId, archived)
+    }
+
+    suspend fun saveTransfer(
+        fromAccountId: Long,
+        toAccountId: Long,
+        amountPaise: Long,
+        note: String,
+        timestampMillis: Long = System.currentTimeMillis()
+    ): Long {
+        require(fromAccountId != toAccountId) { "Choose two different wallets for a transfer." }
+        require(amountPaise > 0L) { "Transfer amount must be greater than zero." }
+        return db.withTransaction {
+            val from = accountDao.getById(fromAccountId)
+            val to = accountDao.getById(toAccountId)
+            require(from != null && to != null) { "Selected wallet no longer exists." }
+            accountTransferDao.insert(
+                AccountTransferEntity(
+                    fromAccountId = fromAccountId,
+                    toAccountId = toAccountId,
+                    amountPaise = amountPaise,
+                    timestampMillis = timestampMillis,
+                    note = note.trim(),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun softDeleteTransfer(transferId: Long) {
+        accountTransferDao.softDelete(transferId, System.currentTimeMillis())
+    }
+
+    suspend fun restoreTransfer(transferId: Long) {
+        accountTransferDao.restore(transferId, System.currentTimeMillis())
+    }
+
+    // --- Savings Goals ---
+
+    suspend fun saveSavingsGoal(
+        existingId: Long? = null,
+        title: String,
+        targetPaise: Long,
+        savedPaise: Long = 0L,
+        targetMonthKey: String? = null,
+        colorArgb: Long = 0xFF0A7B52L
+    ): Long {
+        val cleanTitle = title.trim()
+        require(cleanTitle.isNotEmpty()) { "Goal title cannot be empty." }
+        require(targetPaise > 0L) { "Target amount must be greater than zero." }
+        val safeSaved = savedPaise.coerceAtLeast(0L)
+        val completed = safeSaved >= targetPaise
+        val entity = SavingsGoalEntity(
+            id = existingId?.takeIf { it > 0L } ?: 0L,
+            title = cleanTitle,
+            targetPaise = targetPaise,
+            savedPaise = safeSaved,
+            targetMonthKey = targetMonthKey?.takeIf { it.isNotBlank() },
+            colorArgb = colorArgb,
+            isCompleted = completed
+        )
+        return if (entity.id > 0L) {
+            savingsGoalDao.update(entity)
+            entity.id
+        } else {
+            savingsGoalDao.insert(entity)
+        }
+    }
+
+    suspend fun contributeSavingsGoal(goalId: Long, deltaPaise: Long) {
+        db.withTransaction {
+            val goal = savingsGoalDao.getAllSync().firstOrNull { it.id == goalId } ?: return@withTransaction
+            val nextSaved = (goal.savedPaise + deltaPaise).coerceAtLeast(0L)
+            savingsGoalDao.update(
+                goal.copy(
+                    savedPaise = nextSaved,
+                    isCompleted = nextSaved >= goal.targetPaise
+                )
+            )
+        }
+    }
+
+    suspend fun deleteSavingsGoal(goalId: Long) {
+        savingsGoalDao.deleteById(goalId)
+    }
+
+    suspend fun getDataHealthStats(): DataHealthStats = db.withTransaction {
+        DataHealthStats(
+            categoryCount = categoryDao.getAllSync().size,
+            accountCount = accountDao.getAllSync().size,
+            transferCount = accountTransferDao.getAllSync().count { !it.isDeleted },
+            transactionCount = transactionDao.getAllSync().count { !it.isDeleted },
+            moneyReceivedCount = moneyReceivedDao.getAllSync().count { !it.isDeleted },
+            peopleCount = personDao.getAllSync().size,
+            ledgerEntryCount = ledgerDao.getAllSync().count { !it.isDeleted },
+            budgetCount = budgetDao.getAllSync().size,
+            recurringRuleCount = recurringRuleDao.getAllSync().size,
+            savingsGoalCount = savingsGoalDao.getAllSync().size
+        )
     }
 
     // --- Categories ---
@@ -217,11 +377,13 @@ class LedgerRepository(
         timestampMillis: Long,
         note: String,
         paymentMethod: String,
-        advanceRecurringRuleId: Long? = null
+        advanceRecurringRuleId: Long? = null,
+        accountId: Long? = null
     ): Long {
         require(amountPaise > 0L) { "Expense amount must be greater than zero." }
         val now = System.currentTimeMillis()
         return db.withTransaction {
+            val resolvedAccountId = accountId ?: resolveAccountIdSync(paymentMethod)
             val txId = if (existingId != null && existingId > 0L) {
                 val updated = TransactionEntity(
                     id = existingId,
@@ -235,7 +397,8 @@ class LedgerRepository(
                     paidByPersonId = null,
                     isDeleted = false,
                     deletedAt = null,
-                    updatedAt = now
+                    updatedAt = now,
+                    accountId = resolvedAccountId
                 )
                 transactionDao.update(updated)
                 splitDao.deleteForTransaction(existingId)
@@ -252,7 +415,8 @@ class LedgerRepository(
                         paymentMethod = paymentMethod,
                         isShared = false,
                         paidByPersonId = null,
-                        updatedAt = now
+                        updatedAt = now,
+                        accountId = resolvedAccountId
                     )
                 )
             }
@@ -278,7 +442,8 @@ class LedgerRepository(
         paidByPersonId: Long?,
         splitMode: SplitMode,
         participants: List<SplitParticipantInput>,
-        advanceRecurringRuleId: Long? = null
+        advanceRecurringRuleId: Long? = null,
+        accountId: Long? = null
     ): Long {
         val calc = SplitCalculator.calculate(
             totalAmountPaise = totalAmountPaise,
@@ -290,6 +455,7 @@ class LedgerRepository(
         val cleanNote = note.trim()
 
         return db.withTransaction {
+            val resolvedAccountId = accountId ?: resolveAccountIdSync(paymentMethod)
             val txId = if (existingId != null && existingId > 0L) {
                 transactionDao.update(
                     TransactionEntity(
@@ -304,7 +470,8 @@ class LedgerRepository(
                         paidByPersonId = paidByPersonId,
                         isDeleted = false,
                         deletedAt = null,
-                        updatedAt = now
+                        updatedAt = now,
+                        accountId = resolvedAccountId
                     )
                 )
                 splitDao.deleteForTransaction(existingId)
@@ -321,7 +488,8 @@ class LedgerRepository(
                         paymentMethod = paymentMethod,
                         isShared = true,
                         paidByPersonId = paidByPersonId,
-                        updatedAt = now
+                        updatedAt = now,
+                        accountId = resolvedAccountId
                     )
                 )
             }
@@ -467,12 +635,14 @@ class LedgerRepository(
         timestampMillis: Long,
         note: String,
         recurringRuleId: Long? = null,
-        advanceRecurringRuleId: Long? = null
+        advanceRecurringRuleId: Long? = null,
+        accountId: Long? = null
     ): Long {
         require(amountPaise > 0L) { "Amount received must be greater than zero." }
         val now = System.currentTimeMillis()
         val cleanNote = note.trim()
         return db.withTransaction {
+            val resolvedAccountId = accountId ?: resolveAccountIdSync(paymentMethod)
             val savedId = if (existingId != null && existingId > 0L) {
                 moneyReceivedDao.update(
                     MoneyReceivedEntity(
@@ -485,7 +655,8 @@ class LedgerRepository(
                         recurringRuleId = recurringRuleId,
                         isDeleted = false,
                         deletedAt = null,
-                        updatedAt = now
+                        updatedAt = now,
+                        accountId = resolvedAccountId
                     )
                 )
                 existingId
@@ -498,7 +669,8 @@ class LedgerRepository(
                         timestampMillis = timestampMillis,
                         note = cleanNote,
                         recurringRuleId = recurringRuleId ?: advanceRecurringRuleId,
-                        updatedAt = now
+                        updatedAt = now,
+                        accountId = resolvedAccountId
                     )
                 )
             }
@@ -674,6 +846,181 @@ class LedgerRepository(
         )
     }
 
+    private suspend fun resolveAccountIdSync(paymentMethod: String): Long? {
+        val accounts = accountDao.getAllSync().filter { !it.isArchived }
+        if (accounts.isEmpty()) return null
+        val normalized = paymentMethod.trim().lowercase()
+        val targetType = when {
+            normalized.contains("cash") -> AccountTypes.CASH
+            normalized.contains("card") -> AccountTypes.CARD
+            normalized.contains("upi") || normalized.contains("bank") -> AccountTypes.UPI_BANK
+            else -> null
+        }
+        return accounts.firstOrNull { targetType != null && it.type == targetType }?.id
+            ?: accounts.firstOrNull()?.id
+    }
+
+    /**
+     * Opt-in realistic INR sample data loader invoked only when the user taps
+     * "Load Sample Data" during onboarding. No-ops if transactions already exist.
+     */
+    suspend fun loadSampleData() {
+        db.ensureDefaultCategoriesSeeded()
+        db.withTransaction {
+            if (transactionDao.getAllSync().isNotEmpty()) return@withTransaction
+
+            val categories = categoryDao.getAllSync()
+            val accounts = accountDao.getAllSync()
+            val foodId = categories.firstOrNull { it.name.contains("Food", true) }?.id ?: categories.first().id
+            val travelId = categories.firstOrNull { it.name.contains("Travel", true) || it.name.contains("Transport", true) }?.id ?: foodId
+            val billsId = categories.firstOrNull { it.name.contains("Bill", true) || it.name.contains("Utilities", true) }?.id ?: foodId
+            val groceriesId = categories.firstOrNull { it.name.contains("Grocer", true) || it.name.contains("Shopping", true) }?.id ?: foodId
+
+            val upiId = accounts.firstOrNull { it.type == AccountTypes.UPI_BANK }?.id
+            val cashId = accounts.firstOrNull { it.type == AccountTypes.CASH }?.id
+            val cardId = accounts.firstOrNull { it.type == AccountTypes.CARD }?.id
+
+            val now = System.currentTimeMillis()
+            val day = 86_400_000L
+            val monthKey = YearMonthKey.fromEpochMillis(now).toStorageString()
+
+            moneyReceivedDao.insert(
+                MoneyReceivedEntity(
+                    amountPaise = 1_800_000L, // ₹18,000
+                    source = MoneyReceivedSource.PARENTS.name,
+                    paymentMethod = "UPI",
+                    timestampMillis = now - 6 * day,
+                    note = "Monthly allowance",
+                    accountId = upiId,
+                    updatedAt = now
+                )
+            )
+            val rohanId = personDao.insert(PersonEntity(name = "Rohan", phoneNote = "Roommate"))
+            val priyaId = personDao.insert(PersonEntity(name = "Priya", phoneNote = "Study group"))
+
+            transactionDao.insert(
+                TransactionEntity(
+                    totalAmountPaise = 42_000L,
+                    mySharePaise = 42_000L,
+                    categoryId = groceriesId,
+                    timestampMillis = now - 5 * day,
+                    note = "Fruits & milk",
+                    paymentMethod = "UPI",
+                    accountId = upiId,
+                    updatedAt = now
+                )
+            )
+            transactionDao.insert(
+                TransactionEntity(
+                    totalAmountPaise = 16_000L,
+                    mySharePaise = 16_000L,
+                    categoryId = travelId,
+                    timestampMillis = now - 4 * day,
+                    note = "Metro smart card",
+                    paymentMethod = "Card",
+                    accountId = cardId,
+                    updatedAt = now
+                )
+            )
+            val sharedTxId = transactionDao.insert(
+                TransactionEntity(
+                    totalAmountPaise = 90_000L,
+                    mySharePaise = 45_000L,
+                    categoryId = foodId,
+                    timestampMillis = now - 2 * day,
+                    note = "Dinner at cafe",
+                    paymentMethod = "UPI",
+                    isShared = true,
+                    paidByPersonId = null,
+                    accountId = upiId,
+                    updatedAt = now
+                )
+            )
+            splitDao.insertAll(
+                listOf(
+                    SplitEntity(transactionId = sharedTxId, personId = null, sharePaise = 45_000L, splitMode = SplitMode.EQUAL.name),
+                    SplitEntity(transactionId = sharedTxId, personId = rohanId, sharePaise = 45_000L, splitMode = SplitMode.EQUAL.name)
+                )
+            )
+            ledgerDao.insert(
+                LedgerEntryEntity(
+                    personId = rohanId,
+                    amountPaise = 45_000L,
+                    entryType = LedgerEntryType.SHARED_EXPENSE.name,
+                    sourceTransactionId = sharedTxId,
+                    timestampMillis = now - 2 * day,
+                    note = "Dinner at cafe"
+                )
+            )
+            ledgerDao.insert(
+                LedgerEntryEntity(
+                    personId = priyaId,
+                    amountPaise = -20_000L,
+                    entryType = LedgerEntryType.BORROWED.name,
+                    timestampMillis = now - 3 * day,
+                    note = "Notes photocopy"
+                )
+            )
+            transactionDao.insert(
+                TransactionEntity(
+                    totalAmountPaise = 6_000L,
+                    mySharePaise = 6_000L,
+                    categoryId = foodId,
+                    timestampMillis = now - 2 * 3_600_000L,
+                    note = "Cutting chai & samosa",
+                    paymentMethod = "Cash",
+                    accountId = cashId,
+                    updatedAt = now
+                )
+            )
+            if (upiId != null && cashId != null) {
+                accountTransferDao.insert(
+                    AccountTransferEntity(
+                        fromAccountId = upiId,
+                        toAccountId = cashId,
+                        amountPaise = 100_000L,
+                        timestampMillis = now - 5 * day,
+                        note = "ATM withdrawal",
+                        updatedAt = now
+                    )
+                )
+            }
+            if (budgetDao.getAllSync().none { it.yearMonth == monthKey && it.categoryId == null }) {
+                budgetDao.insert(
+                    BudgetEntity(
+                        yearMonth = monthKey,
+                        categoryId = null,
+                        limitPaise = 1_200_000L
+                    )
+                )
+            }
+            budgetDao.insert(
+                BudgetEntity(
+                    yearMonth = monthKey,
+                    categoryId = foodId,
+                    limitPaise = 350_000L
+                )
+            )
+            budgetDao.insert(
+                BudgetEntity(
+                    yearMonth = monthKey,
+                    categoryId = billsId,
+                    limitPaise = 250_000L
+                )
+            )
+            if (savingsGoalDao.getAllSync().isEmpty()) {
+                savingsGoalDao.insert(
+                    SavingsGoalEntity(
+                        title = "Emergency buffer",
+                        targetPaise = 1_000_000L,
+                        savedPaise = 350_000L,
+                        targetMonthKey = monthKey
+                    )
+                )
+            }
+        }
+    }
+
     // --- Backup & Restore Snapshot ---
 
     suspend fun exportSnapshot(): DatabaseSnapshot {
@@ -686,7 +1033,10 @@ class LedgerRepository(
                 ledgerEntries = ledgerDao.getAllSync(),
                 budgets = budgetDao.getAllSync(),
                 moneyReceived = moneyReceivedDao.getAllSync(),
-                recurringRules = recurringRuleDao.getAllSync()
+                recurringRules = recurringRuleDao.getAllSync(),
+                accounts = accountDao.getAllSync(),
+                accountTransfers = accountTransferDao.getAllSync(),
+                savingsGoals = savingsGoalDao.getAllSync()
             )
         }
     }
@@ -696,11 +1046,14 @@ class LedgerRepository(
             ledgerDao.deleteAll()
             splitDao.deleteAll()
             budgetDao.deleteAll()
+            accountTransferDao.deleteAll()
+            savingsGoalDao.deleteAll()
             transactionDao.deleteAll()
             moneyReceivedDao.deleteAll()
             recurringRuleDao.deleteAll()
             personDao.deleteAll()
             categoryDao.deleteAll()
+            accountDao.deleteAll()
         }
     }
 
@@ -709,12 +1062,16 @@ class LedgerRepository(
             ledgerDao.deleteAll()
             splitDao.deleteAll()
             budgetDao.deleteAll()
+            accountTransferDao.deleteAll()
+            savingsGoalDao.deleteAll()
             transactionDao.deleteAll()
             moneyReceivedDao.deleteAll()
             recurringRuleDao.deleteAll()
             personDao.deleteAll()
             categoryDao.deleteAll()
+            accountDao.deleteAll()
 
+            if (snapshot.accounts.isNotEmpty()) accountDao.insertAll(snapshot.accounts)
             if (snapshot.categories.isNotEmpty()) categoryDao.insertAll(snapshot.categories)
             if (snapshot.people.isNotEmpty()) personDao.insertAll(snapshot.people)
             if (snapshot.transactions.isNotEmpty()) transactionDao.insertAll(snapshot.transactions)
@@ -723,6 +1080,8 @@ class LedgerRepository(
             if (snapshot.budgets.isNotEmpty()) budgetDao.insertAll(snapshot.budgets)
             if (snapshot.moneyReceived.isNotEmpty()) moneyReceivedDao.insertAll(snapshot.moneyReceived)
             if (snapshot.recurringRules.isNotEmpty()) recurringRuleDao.insertAll(snapshot.recurringRules)
+            if (snapshot.accountTransfers.isNotEmpty()) accountTransferDao.insertAll(snapshot.accountTransfers)
+            if (snapshot.savingsGoals.isNotEmpty()) savingsGoalDao.insertAll(snapshot.savingsGoals)
         }
     }
 }

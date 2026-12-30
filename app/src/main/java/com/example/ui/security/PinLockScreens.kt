@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -44,13 +45,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.security.PinManager
+import com.example.security.VaultHealthState
 import com.example.ui.components.LedgerCard
 import com.example.ui.components.NumericKeypad
 import com.example.ui.theme.MoneyHeroStyle
@@ -71,7 +72,8 @@ fun SecurityGateScreen(
     onCloseRecoveryInput: () -> Unit,
     onRecoveryInputChanged: (String) -> Unit,
     onVerifyRecoveryCode: () -> Unit,
-    onCancelChangePin: () -> Unit
+    onCancelChangePin: () -> Unit,
+    onContinueDespiteVaultError: () -> Unit = {}
 ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -84,10 +86,17 @@ fun SecurityGateScreen(
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             contentAlignment = Alignment.Center
         ) {
-            when (state.stage) {
-                SecurityStage.SETUP_CREATE_PIN,
-                SecurityStage.SETUP_CONFIRM_PIN,
-                SecurityStage.LOCKED -> {
+            when {
+                state.vaultHealth is VaultHealthState.Degraded && state.stage != SecurityStage.UNLOCKED -> {
+                    VaultUnavailableCard(
+                        reason = state.vaultHealth.reason,
+                        onContinueReadOnly = onContinueDespiteVaultError
+                    )
+                }
+
+                state.stage == SecurityStage.SETUP_CREATE_PIN ||
+                    state.stage == SecurityStage.SETUP_CONFIRM_PIN ||
+                    state.stage == SecurityStage.LOCKED -> {
                     PinEntryLayout(
                         state = state,
                         biometricAvailable = biometricAvailable,
@@ -100,7 +109,7 @@ fun SecurityGateScreen(
                     )
                 }
 
-                SecurityStage.SETUP_SHOW_RECOVERY -> {
+                state.stage == SecurityStage.SETUP_SHOW_RECOVERY -> {
                     RecoveryDisplayLayout(
                         recoveryCode = state.generatedRecoveryCode,
                         confirmed = state.recoverySavedConfirmed,
@@ -109,17 +118,69 @@ fun SecurityGateScreen(
                     )
                 }
 
-                SecurityStage.RECOVERY_INPUT -> {
+                state.stage == SecurityStage.RECOVERY_INPUT -> {
                     RecoveryVerifyLayout(
                         input = state.recoveryInputText,
                         errorMessage = state.errorMessage,
+                        lockoutSeconds = state.recoveryLockoutRemainingSeconds,
+                        isBusy = state.isBusy,
                         onInputChange = onRecoveryInputChanged,
                         onVerify = onVerifyRecoveryCode,
                         onBack = onCloseRecoveryInput
                     )
                 }
 
-                SecurityStage.UNLOCKED -> Unit
+                else -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultUnavailableCard(
+    reason: String,
+    onContinueReadOnly: () -> Unit
+) {
+    LedgerCard(
+        modifier = Modifier
+            .widthIn(max = 420.dp)
+            .fillMaxWidth()
+            .testTag("vault_degraded_card"),
+        containerColor = MaterialTheme.colorScheme.errorContainer
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = "Secure storage warning",
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(36.dp)
+            )
+            Text(
+                text = "Secure Credential Storage Unavailable",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = "Android Keystore could not open the encrypted PIN vault. RupeeLedger will not fall back to unencrypted storage or silently erase your vault.\n\nReason: $reason",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                textAlign = TextAlign.Center
+            )
+            Button(
+                onClick = onContinueReadOnly,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("vault_continue_button")
+            ) {
+                Text("Open App With Warning")
             }
         }
     }
@@ -154,7 +215,7 @@ private fun PinEntryLayout(
         else -> "Unlock RupeeLedger"
     }
     val subtitle = when (state.stage) {
-        SecurityStage.SETUP_CREATE_PIN -> "Choose a 4 to 6 digit PIN. Stored only as a salted hash."
+        SecurityStage.SETUP_CREATE_PIN -> "Choose a 4 to 6 digit PIN for casual in-app access protection (salted hash)."
         SecurityStage.SETUP_CONFIRM_PIN -> "Re-enter your PIN to confirm."
         else -> "Enter your ${state.expectedPinLength}-digit PIN to continue."
     }
@@ -309,7 +370,7 @@ private fun RecoveryDisplayLayout(
     onToggleConfirmed: (Boolean) -> Unit,
     onContinue: () -> Unit
 ) {
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
 
     Column(
@@ -366,7 +427,7 @@ private fun RecoveryDisplayLayout(
                 )
                 OutlinedButton(
                     onClick = {
-                        clipboard.setText(AnnotatedString(recoveryCode))
+                        SensitiveClipboardHelper.copySensitive(context, "RupeeLedger Recovery Code", recoveryCode)
                         copied = true
                     },
                     modifier = Modifier.testTag("recovery_copy_button")
@@ -377,7 +438,7 @@ private fun RecoveryDisplayLayout(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.size(8.dp))
-                    Text(if (copied) "Copied!" else "Copy Code")
+                    Text(if (copied) "Copied (clears in 60s)" else "Copy Code")
                 }
             }
         }
@@ -414,6 +475,8 @@ private fun RecoveryDisplayLayout(
 private fun RecoveryVerifyLayout(
     input: String,
     errorMessage: String?,
+    lockoutSeconds: Int,
+    isBusy: Boolean,
     onInputChange: (String) -> Unit,
     onVerify: () -> Unit,
     onBack: () -> Unit
@@ -439,6 +502,7 @@ private fun RecoveryVerifyLayout(
         OutlinedTextField(
             value = input,
             onValueChange = onInputChange,
+            enabled = lockoutSeconds == 0 && !isBusy,
             label = { Text("Recovery Code") },
             singleLine = true,
             textStyle = MoneyHeroStyle.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize),
@@ -451,19 +515,27 @@ private fun RecoveryVerifyLayout(
             Text(
                 text = errorMessage,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("recovery_error_text")
             )
         }
 
         Button(
             onClick = onVerify,
-            enabled = input.isNotBlank(),
+            enabled = input.isNotBlank() && lockoutSeconds == 0 && !isBusy,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(50.dp)
                 .testTag("recovery_verify_button")
         ) {
-            Text("Verify & Reset PIN")
+            Text(
+                when {
+                    lockoutSeconds > 0 -> "Locked (${lockoutSeconds}s)"
+                    isBusy -> "Verifying…"
+                    else -> "Verify & Reset PIN"
+                }
+            )
         }
 
         TextButton(

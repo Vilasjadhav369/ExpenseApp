@@ -47,7 +47,8 @@ data class AddEditExpenseUiState(
     val splitError: String? = null,
     val saveError: String? = null,
     val isSaving: Boolean = false,
-    val savedSuccessfully: Boolean = false
+    val savedSuccessfully: Boolean = false,
+    val isDirty: Boolean = false
 ) {
     val totalAmountPaise: Long
         get() = MoneyFormatter.parseRupeeInputToPaise(amountInput) ?: 0L
@@ -67,6 +68,45 @@ class AddEditExpenseViewModel(
         (existingExpenseId != null && existingExpenseId > 0L) ||
             (recurringRuleId != null && recurringRuleId > 0L) ||
             (repeatExpenseId != null && repeatExpenseId > 0L)
+
+    private data class ExpenseFormSnapshot(
+        val amountInput: String,
+        val selectedCategoryId: Long?,
+        val timestampMillis: Long,
+        val note: String,
+        val paymentMethod: String,
+        val isShared: Boolean,
+        val paidByPersonId: Long?,
+        val splitMode: SplitMode,
+        val includeMeInSplit: Boolean,
+        val selectedPersonIds: Set<Long>,
+        val exactInputsByKey: Map<Long, String>,
+        val percentInputsByKey: Map<Long, String>
+    )
+
+    private var baseline: ExpenseFormSnapshot? = null
+
+    private fun snapshotOf(s: AddEditExpenseUiState): ExpenseFormSnapshot = ExpenseFormSnapshot(
+        amountInput = s.amountInput,
+        selectedCategoryId = s.selectedCategoryId,
+        timestampMillis = s.timestampMillis,
+        note = s.note,
+        paymentMethod = s.paymentMethod,
+        isShared = s.isShared,
+        paidByPersonId = s.paidByPersonId,
+        splitMode = s.splitMode,
+        includeMeInSplit = s.includeMeInSplit,
+        selectedPersonIds = s.selectedPersonIds,
+        exactInputsByKey = s.exactInputsByKey,
+        percentInputsByKey = s.percentInputsByKey
+    )
+
+    private fun withDirtyFlag(s: AddEditExpenseUiState): AddEditExpenseUiState {
+        val base = baseline ?: return s.copy(
+            isDirty = s.amountInput.isNotEmpty() || s.note.isNotEmpty() || s.isShared
+        )
+        return s.copy(isDirty = snapshotOf(s) != base)
+    }
 
     init {
         viewModelScope.launch {
@@ -119,13 +159,16 @@ class AddEditExpenseViewModel(
         viewModelScope.launch {
             val rule = repository.getRecurringRuleById(ruleId) ?: return@launch
             _uiState.update { state ->
-                state.copy(
+                val updated = state.copy(
                     amountInput = MoneyFormatter.paiseToEditableString(rule.amountPaise),
                     selectedCategoryId = rule.categoryId ?: state.selectedCategoryId,
                     paymentMethod = rule.paymentMethod,
                     timestampMillis = System.currentTimeMillis(),
-                    note = rule.note.ifBlank { rule.title }
+                    note = rule.note.ifBlank { rule.title },
+                    isDirty = true
                 )
+                baseline = snapshotOf(updated)
+                updated.copy(isDirty = true)
             }
         }
     }
@@ -135,7 +178,7 @@ class AddEditExpenseViewModel(
             val editable = repository.getEditableExpense(sourceId) ?: return@launch
             val tx = editable.transaction
             _uiState.update { state ->
-                recomputeSplitPreview(
+                val updated = recomputeSplitPreview(
                     state.copy(
                         editingExpenseId = null,
                         amountInput = MoneyFormatter.paiseToEditableString(tx.totalAmountPaise),
@@ -146,6 +189,8 @@ class AddEditExpenseViewModel(
                         autoMatchedCategoryName = null
                     )
                 )
+                baseline = snapshotOf(updated)
+                updated.copy(isDirty = true)
             }
         }
     }
@@ -172,7 +217,7 @@ class AddEditExpenseViewModel(
             }.toMap()
 
             _uiState.update { state ->
-                recomputeSplitPreview(
+                val updated = recomputeSplitPreview(
                     state.copy(
                         editingExpenseId = tx.id,
                         amountInput = MoneyFormatter.paiseToEditableString(tx.totalAmountPaise),
@@ -186,9 +231,12 @@ class AddEditExpenseViewModel(
                         includeMeInSplit = includeMe,
                         selectedPersonIds = selectedIds,
                         exactInputsByKey = exactMap,
-                        percentInputsByKey = pctMap
+                        percentInputsByKey = pctMap,
+                        isDirty = false
                     )
                 )
+                baseline = snapshotOf(updated)
+                updated
             }
         }
     }
@@ -201,14 +249,16 @@ class AddEditExpenseViewModel(
             } else {
                 state.selectedCategoryId
             }
-            recomputeSplitPreview(
-                state.copy(
-                    amountInput = MoneyFormatter.paiseToEditableString(template.amountPaise),
-                    selectedCategoryId = validCatId,
-                    paymentMethod = template.paymentMethod,
-                    note = template.title,
-                    autoMatchedCategoryName = null,
-                    saveError = null
+            withDirtyFlag(
+                recomputeSplitPreview(
+                    state.copy(
+                        amountInput = MoneyFormatter.paiseToEditableString(template.amountPaise),
+                        selectedCategoryId = validCatId,
+                        paymentMethod = template.paymentMethod,
+                        note = template.title,
+                        autoMatchedCategoryName = null,
+                        saveError = null
+                    )
                 )
             )
         }
@@ -216,10 +266,12 @@ class AddEditExpenseViewModel(
 
     fun onKeypadDigit(digit: Char) {
         _uiState.update { state ->
-            recomputeSplitPreview(
-                state.copy(
-                    amountInput = AmountInputBuffer.appendDigit(state.amountInput, digit),
-                    saveError = null
+            withDirtyFlag(
+                recomputeSplitPreview(
+                    state.copy(
+                        amountInput = AmountInputBuffer.appendDigit(state.amountInput, digit),
+                        saveError = null
+                    )
                 )
             )
         }
@@ -227,10 +279,12 @@ class AddEditExpenseViewModel(
 
     fun onKeypadDecimal() {
         _uiState.update { state ->
-            recomputeSplitPreview(
-                state.copy(
-                    amountInput = AmountInputBuffer.appendDecimal(state.amountInput),
-                    saveError = null
+            withDirtyFlag(
+                recomputeSplitPreview(
+                    state.copy(
+                        amountInput = AmountInputBuffer.appendDecimal(state.amountInput),
+                        saveError = null
+                    )
                 )
             )
         }
@@ -238,10 +292,12 @@ class AddEditExpenseViewModel(
 
     fun onKeypadBackspace() {
         _uiState.update { state ->
-            recomputeSplitPreview(
-                state.copy(
-                    amountInput = AmountInputBuffer.backspace(state.amountInput),
-                    saveError = null
+            withDirtyFlag(
+                recomputeSplitPreview(
+                    state.copy(
+                        amountInput = AmountInputBuffer.backspace(state.amountInput),
+                        saveError = null
+                    )
                 )
             )
         }
@@ -250,24 +306,28 @@ class AddEditExpenseViewModel(
     fun selectCategory(categoryId: Long) {
         categoryManuallyPicked = true
         _uiState.update {
-            it.copy(
-                selectedCategoryId = categoryId,
-                autoMatchedCategoryName = null,
-                saveError = null
+            withDirtyFlag(
+                it.copy(
+                    selectedCategoryId = categoryId,
+                    autoMatchedCategoryName = null,
+                    saveError = null
+                )
             )
         }
     }
 
     fun selectPaymentMethod(method: String) {
-        _uiState.update { it.copy(paymentMethod = method) }
+        _uiState.update { withDirtyFlag(it.copy(paymentMethod = method)) }
     }
 
     fun setDateMillis(utcDateMillis: Long) {
         _uiState.update { state ->
-            state.copy(
-                timestampMillis = PaymentDateTimeUtils.mergeUtcDatePreservingLocalTime(
-                    currentMillis = state.timestampMillis,
-                    selectedUtcDateMillis = utcDateMillis
+            withDirtyFlag(
+                state.copy(
+                    timestampMillis = PaymentDateTimeUtils.mergeUtcDatePreservingLocalTime(
+                        currentMillis = state.timestampMillis,
+                        selectedUtcDateMillis = utcDateMillis
+                    )
                 )
             )
         }
@@ -275,11 +335,13 @@ class AddEditExpenseViewModel(
 
     fun setTimeOfDay(hour24: Int, minute: Int) {
         _uiState.update { state ->
-            state.copy(
-                timestampMillis = PaymentDateTimeUtils.mergeLocalTimePreservingDate(
-                    currentMillis = state.timestampMillis,
-                    hour24 = hour24,
-                    minute = minute
+            withDirtyFlag(
+                state.copy(
+                    timestampMillis = PaymentDateTimeUtils.mergeLocalTimePreservingDate(
+                        currentMillis = state.timestampMillis,
+                        hour24 = hour24,
+                        minute = minute
+                    )
                 )
             )
         }
@@ -288,7 +350,7 @@ class AddEditExpenseViewModel(
     fun setNote(note: String) {
         _uiState.update { state ->
             val isNew = state.editingExpenseId == null || state.editingExpenseId <= 0L
-            if (isNew && !categoryManuallyPicked) {
+            val next = if (isNew && !categoryManuallyPicked) {
                 val catInfos = state.categories.map { CategoryInfo(it.id, it.name, it.iconKey, it.colorArgb) }
                 val suggestedId = AutoCategoryMatcher.suggestCategoryId(note, catInfos)
                 if (suggestedId != null) {
@@ -304,6 +366,7 @@ class AddEditExpenseViewModel(
             } else {
                 state.copy(note = note)
             }
+            withDirtyFlag(next)
         }
     }
 
@@ -312,11 +375,13 @@ class AddEditExpenseViewModel(
             val defaultSelected = if (shared && state.selectedPersonIds.isEmpty()) {
                 state.people.firstOrNull()?.id?.let { setOf(it) } ?: emptySet()
             } else state.selectedPersonIds
-            recomputeSplitPreview(
-                state.copy(
-                    isShared = shared,
-                    selectedPersonIds = defaultSelected,
-                    saveError = null
+            withDirtyFlag(
+                recomputeSplitPreview(
+                    state.copy(
+                        isShared = shared,
+                        selectedPersonIds = defaultSelected,
+                        saveError = null
+                    )
                 )
             )
         }
@@ -327,11 +392,13 @@ class AddEditExpenseViewModel(
             val updatedSelected = if (personId != null) {
                 state.selectedPersonIds + personId
             } else state.selectedPersonIds
-            recomputeSplitPreview(
-                state.copy(
-                    paidByPersonId = personId,
-                    selectedPersonIds = updatedSelected,
-                    saveError = null
+            withDirtyFlag(
+                recomputeSplitPreview(
+                    state.copy(
+                        paidByPersonId = personId,
+                        selectedPersonIds = updatedSelected,
+                        saveError = null
+                    )
                 )
             )
         }
@@ -339,13 +406,13 @@ class AddEditExpenseViewModel(
 
     fun setSplitMode(mode: SplitMode) {
         _uiState.update { state ->
-            recomputeSplitPreview(state.copy(splitMode = mode, saveError = null))
+            withDirtyFlag(recomputeSplitPreview(state.copy(splitMode = mode, saveError = null)))
         }
     }
 
     fun toggleIncludeMe(include: Boolean) {
         _uiState.update { state ->
-            recomputeSplitPreview(state.copy(includeMeInSplit = include, saveError = null))
+            withDirtyFlag(recomputeSplitPreview(state.copy(includeMeInSplit = include, saveError = null)))
         }
     }
 
@@ -356,16 +423,18 @@ class AddEditExpenseViewModel(
             } else {
                 state.selectedPersonIds + personId
             }
-            recomputeSplitPreview(state.copy(selectedPersonIds = updated, saveError = null))
+            withDirtyFlag(recomputeSplitPreview(state.copy(selectedPersonIds = updated, saveError = null)))
         }
     }
 
     fun setExactInput(participantKey: Long, rawValue: String) {
         _uiState.update { state ->
-            recomputeSplitPreview(
-                state.copy(
-                    exactInputsByKey = state.exactInputsByKey + (participantKey to rawValue),
-                    saveError = null
+            withDirtyFlag(
+                recomputeSplitPreview(
+                    state.copy(
+                        exactInputsByKey = state.exactInputsByKey + (participantKey to rawValue),
+                        saveError = null
+                    )
                 )
             )
         }
@@ -373,10 +442,12 @@ class AddEditExpenseViewModel(
 
     fun setPercentInput(participantKey: Long, rawValue: String) {
         _uiState.update { state ->
-            recomputeSplitPreview(
-                state.copy(
-                    percentInputsByKey = state.percentInputsByKey + (participantKey to rawValue),
-                    saveError = null
+            withDirtyFlag(
+                recomputeSplitPreview(
+                    state.copy(
+                        percentInputsByKey = state.percentInputsByKey + (participantKey to rawValue),
+                        saveError = null
+                    )
                 )
             )
         }

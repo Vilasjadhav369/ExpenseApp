@@ -24,11 +24,17 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Search
@@ -60,11 +66,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.db.CategoryEntity
-import com.example.domain.BudgetCalculator
 import com.example.domain.MoneyFormatter
-import com.example.domain.YearMonthKey
 import com.example.ui.components.AppleInsetDivider
 import com.example.ui.components.AppleLargeTitleHeader
 import com.example.ui.components.ApplePillChip
@@ -83,8 +88,9 @@ fun ExpensesScreen(
     onEditExpense: (Long) -> Unit,
     onSearchChange: (String) -> Unit,
     onToggleCategory: (Long) -> Unit,
-    onSetDateRange: (Long?, Long?) -> Unit,
-    onSetAmountRange: (Long?, Long?) -> Unit,
+    onSelectDatePreset: (ExpenseDatePreset) -> Unit,
+    onMinAmountTextChange: (String) -> Unit,
+    onMaxAmountTextChange: (String) -> Unit,
     onSetSharedOnly: (Boolean) -> Unit,
     onClearFilters: () -> Unit,
     onSoftDelete: (Long) -> Unit,
@@ -92,15 +98,17 @@ fun ExpensesScreen(
     onAddCategory: (String, String, Long) -> Unit,
     onUpdateCategory: (CategoryEntity) -> Unit,
     onToggleArchiveCategory: (Long, Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onToggleCalendarView: () -> Unit = {},
+    onSelectCalendarDay: (Int?) -> Unit = {},
+    onPreviousCalendarMonth: () -> Unit = {},
+    onNextCalendarMonth: () -> Unit = {},
+    onDuplicateExpense: (Long) -> Unit = onEditExpense
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var showFilters by remember { mutableStateOf(false) }
     var showCategoryManager by remember { mutableStateOf(false) }
-    var minAmountText by remember { mutableStateOf("") }
-    var maxAmountText by remember { mutableStateOf("") }
-    var selectedDatePreset by remember { mutableStateOf("ALL") }
     val ledgerColors = LocalLedgerColors.current
 
     if (showCategoryManager) {
@@ -122,6 +130,20 @@ fun ExpensesScreen(
             AppleLargeTitleHeader(
                 title = "Expenses",
                 actions = {
+                    IconButton(
+                        onClick = onToggleCalendarView,
+                        modifier = Modifier.testTag("expenses_calendar_toggle")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CalendarMonth,
+                            contentDescription = "Calendar view",
+                            tint = if (state.showCalendarView) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                    }
                     IconButton(
                         onClick = { showFilters = !showFilters },
                         modifier = Modifier.testTag("expenses_filter_toggle")
@@ -208,29 +230,22 @@ fun ExpensesScreen(
                     item {
                         ApplePillChip(
                             label = "All",
-                            selected = selectedDatePreset == "ALL" && !state.filter.hasActiveFilters,
-                            onClick = {
-                                minAmountText = ""
-                                maxAmountText = ""
-                                selectedDatePreset = "ALL"
-                                onClearFilters()
-                            },
+                            selected = state.selectedDatePreset == ExpenseDatePreset.ALL && !state.filter.hasActiveFilters,
+                            onClick = onClearFilters,
                             modifier = Modifier.testTag("expenses_quick_filter_all")
                         )
                     }
                     item {
                         ApplePillChip(
                             label = "This Month",
-                            selected = selectedDatePreset == "THIS_MONTH",
+                            selected = state.selectedDatePreset == ExpenseDatePreset.THIS_MONTH,
                             onClick = {
-                                if (selectedDatePreset == "THIS_MONTH") {
-                                    selectedDatePreset = "ALL"
-                                    onSetDateRange(null, null)
+                                val next = if (state.selectedDatePreset == ExpenseDatePreset.THIS_MONTH) {
+                                    ExpenseDatePreset.ALL
                                 } else {
-                                    selectedDatePreset = "THIS_MONTH"
-                                    val (start, endExcl) = BudgetCalculator.monthBoundsMillis(YearMonthKey.now())
-                                    onSetDateRange(start, endExcl - 1L)
+                                    ExpenseDatePreset.THIS_MONTH
                                 }
+                                onSelectDatePreset(next)
                             },
                             modifier = Modifier.testTag("expenses_quick_filter_month")
                         )
@@ -238,16 +253,14 @@ fun ExpensesScreen(
                     item {
                         ApplePillChip(
                             label = "Last 7d",
-                            selected = selectedDatePreset == "LAST_7",
+                            selected = state.selectedDatePreset == ExpenseDatePreset.LAST_7,
                             onClick = {
-                                if (selectedDatePreset == "LAST_7") {
-                                    selectedDatePreset = "ALL"
-                                    onSetDateRange(null, null)
+                                val next = if (state.selectedDatePreset == ExpenseDatePreset.LAST_7) {
+                                    ExpenseDatePreset.ALL
                                 } else {
-                                    selectedDatePreset = "LAST_7"
-                                    val now = System.currentTimeMillis()
-                                    onSetDateRange(now - 7L * 24L * 3600L * 1000L, now)
+                                    ExpenseDatePreset.LAST_7
                                 }
+                                onSelectDatePreset(next)
                             },
                             modifier = Modifier.testTag("expenses_quick_filter_7d")
                         )
@@ -293,14 +306,7 @@ fun ExpensesScreen(
                             ) {
                                 Text("Filters", style = MaterialTheme.typography.titleSmall)
                                 if (state.filter.hasActiveFilters) {
-                                    TextButton(
-                                        onClick = {
-                                            minAmountText = ""
-                                            maxAmountText = ""
-                                            selectedDatePreset = "ALL"
-                                            onClearFilters()
-                                        }
-                                    ) {
+                                    TextButton(onClick = onClearFilters) {
                                         Text("Reset")
                                     }
                                 }
@@ -310,33 +316,22 @@ fun ExpensesScreen(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 item {
                                     ApplePillChip(
-                                        selected = selectedDatePreset == "ALL",
-                                        onClick = {
-                                            selectedDatePreset = "ALL"
-                                            onSetDateRange(null, null)
-                                        },
+                                        selected = state.selectedDatePreset == ExpenseDatePreset.ALL,
+                                        onClick = { onSelectDatePreset(ExpenseDatePreset.ALL) },
                                         label = "All Time"
                                     )
                                 }
                                 item {
                                     ApplePillChip(
-                                        selected = selectedDatePreset == "THIS_MONTH",
-                                        onClick = {
-                                            selectedDatePreset = "THIS_MONTH"
-                                            val (start, endExcl) = BudgetCalculator.monthBoundsMillis(YearMonthKey.now())
-                                            onSetDateRange(start, endExcl - 1L)
-                                        },
+                                        selected = state.selectedDatePreset == ExpenseDatePreset.THIS_MONTH,
+                                        onClick = { onSelectDatePreset(ExpenseDatePreset.THIS_MONTH) },
                                         label = "This Month"
                                     )
                                 }
                                 item {
                                     ApplePillChip(
-                                        selected = selectedDatePreset == "LAST_30",
-                                        onClick = {
-                                            selectedDatePreset = "LAST_30"
-                                            val now = System.currentTimeMillis()
-                                            onSetDateRange(now - 30L * 24L * 3600L * 1000L, now)
-                                        },
+                                        selected = state.selectedDatePreset == ExpenseDatePreset.LAST_30,
+                                        onClick = { onSelectDatePreset(ExpenseDatePreset.LAST_30) },
                                         label = "Last 30 Days"
                                     )
                                 }
@@ -366,31 +361,45 @@ fun ExpensesScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 OutlinedTextField(
-                                    value = minAmountText,
-                                    onValueChange = { value ->
-                                        minAmountText = value
-                                        val minP = if (value.isBlank()) null else MoneyFormatter.parseRupeeInputToPaise(value)
-                                        val maxP = if (maxAmountText.isBlank()) null else MoneyFormatter.parseRupeeInputToPaise(maxAmountText)
-                                        onSetAmountRange(minP, maxP)
-                                    },
+                                    value = state.minAmountText,
+                                    onValueChange = onMinAmountTextChange,
                                     label = { Text("Min ₹") },
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f)
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("expenses_min_amount_input")
                                 )
                                 OutlinedTextField(
-                                    value = maxAmountText,
-                                    onValueChange = { value ->
-                                        maxAmountText = value
-                                        val minP = if (minAmountText.isBlank()) null else MoneyFormatter.parseRupeeInputToPaise(minAmountText)
-                                        val maxP = if (value.isBlank()) null else MoneyFormatter.parseRupeeInputToPaise(value)
-                                        onSetAmountRange(minP, maxP)
-                                    },
+                                    value = state.maxAmountText,
+                                    onValueChange = onMaxAmountTextChange,
                                     label = { Text("Max ₹") },
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f)
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("expenses_max_amount_input")
                                 )
                             }
                         }
+                    }
+                }
+
+                // Toggleable Calendar Month Grid
+                AnimatedVisibility(
+                    visible = state.showCalendarView && state.calendarGrid != null,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    state.calendarGrid?.let { grid ->
+                        ExpensesCalendarCard(
+                            grid = grid,
+                            selectedDay = state.selectedCalendarDay,
+                            onSelectDay = onSelectCalendarDay,
+                            onPreviousMonth = onPreviousCalendarMonth,
+                            onNextMonth = onNextCalendarMonth,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
                     }
                 }
 
@@ -486,38 +495,49 @@ fun ExpensesScreen(
                                             }
                                             val dismissState = rememberSwipeToDismissBoxState(
                                                 confirmValueChange = { value ->
-                                                    if (value == SwipeToDismissBoxValue.EndToStart) {
-                                                        onSoftDelete(tx.id)
-                                                        scope.launch {
-                                                            val res = snackbarHostState.showSnackbar(
-                                                                message = "Deleted ${tx.note.ifBlank { tx.categoryName }}",
-                                                                actionLabel = "Undo",
-                                                                duration = SnackbarDuration.Short
-                                                            )
-                                                            if (res == SnackbarResult.ActionPerformed) {
-                                                                onRestore(tx.id)
+                                                    when (value) {
+                                                        SwipeToDismissBoxValue.EndToStart -> {
+                                                            onSoftDelete(tx.id)
+                                                            scope.launch {
+                                                                val res = snackbarHostState.showSnackbar(
+                                                                    message = "Deleted ${tx.note.ifBlank { tx.categoryName }}",
+                                                                    actionLabel = "Undo",
+                                                                    duration = SnackbarDuration.Short
+                                                                )
+                                                                if (res == SnackbarResult.ActionPerformed) {
+                                                                    onRestore(tx.id)
+                                                                }
                                                             }
+                                                            true
                                                         }
-                                                        true
-                                                    } else false
+                                                        SwipeToDismissBoxValue.StartToEnd -> {
+                                                            onDuplicateExpense(tx.id)
+                                                            false
+                                                        }
+                                                        else -> false
+                                                    }
                                                 }
                                             )
 
                                             SwipeToDismissBox(
                                                 state = dismissState,
-                                                enableDismissFromStartToEnd = false,
+                                                enableDismissFromStartToEnd = true,
                                                 backgroundContent = {
+                                                    val isStart = dismissState.targetValue == SwipeToDismissBoxValue.StartToEnd
                                                     Box(
                                                         modifier = Modifier
                                                             .fillMaxSize()
-                                                            .background(MaterialTheme.colorScheme.errorContainer)
+                                                            .background(
+                                                                if (isStart) MaterialTheme.colorScheme.primaryContainer
+                                                                else MaterialTheme.colorScheme.errorContainer
+                                                            )
                                                             .padding(horizontal = 20.dp),
-                                                        contentAlignment = Alignment.CenterEnd
+                                                        contentAlignment = if (isStart) Alignment.CenterStart else Alignment.CenterEnd
                                                     ) {
                                                         Icon(
-                                                            imageVector = Icons.Rounded.Delete,
-                                                            contentDescription = "Delete expense",
-                                                            tint = MaterialTheme.colorScheme.onErrorContainer
+                                                            imageVector = if (isStart) Icons.Rounded.Edit else Icons.Rounded.Delete,
+                                                            contentDescription = if (isStart) "Duplicate or edit expense" else "Delete expense",
+                                                            tint = if (isStart) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
                                                         )
                                                     }
                                                 }
@@ -542,3 +562,110 @@ fun ExpensesScreen(
         }
     }
 }
+
+@Composable
+private fun ExpensesCalendarCard(
+    grid: com.example.domain.CalendarMonthGrid,
+    selectedDay: Int?,
+    onSelectDay: (Int?) -> Unit,
+    onPreviousMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val weekHeaders = listOf("S", "M", "T", "W", "T", "F", "S")
+    val totalCells = grid.firstDayOfWeekOffset + grid.daysInMonth
+    val rows = (totalCells + 6) / 7
+
+    LedgerCard(modifier = modifier.fillMaxWidth().testTag("expenses_calendar_card")) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onPreviousMonth) {
+                    Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous month")
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(grid.yearMonth.displayTitle(), style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Total: ${MoneyFormatter.formatCompactRupees(grid.monthTotalPaise)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onNextMonth) {
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Next month")
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth()) {
+                weekHeaders.forEach { d ->
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = d,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            for (r in 0 until rows) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (c in 0..6) {
+                        val cellIdx = r * 7 + c
+                        val day = cellIdx - grid.firstDayOfWeekOffset + 1
+                        if (day in 1..grid.daysInMonth) {
+                            val total = grid.dayTotals[day]?.totalSpentPaise ?: 0L
+                            val isSelected = selectedDay == day
+                            val bg = when {
+                                isSelected -> MaterialTheme.colorScheme.primary
+                                total > 0L -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                else -> MaterialTheme.colorScheme.surfaceContainerLow
+                            }
+                            val fg = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = bg,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clickable { onSelectDay(day) }
+                                    .testTag("calendar_day_$day")
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = day.toString(),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = fg
+                                    )
+                                    if (total > 0L) {
+                                        Text(
+                                            text = MoneyFormatter.formatCompactRupees(total).removePrefix("₹"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f).height(48.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

@@ -1,5 +1,6 @@
 package com.example.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -7,16 +8,108 @@ import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
 
 @Serializable
-@Entity(tableName = "categories")
+@Entity(
+    tableName = "categories",
+    indices = [
+        Index(value = ["name"], unique = true)
+    ]
+)
 data class CategoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
-    val name: String,
+    @ColumnInfo(collate = ColumnInfo.NOCASE) val name: String,
     val iconKey: String,
     val colorArgb: Long,
     val isDefault: Boolean = false,
     val isArchived: Boolean = false,
     val lastUsedAt: Long = 0L,
     val sortOrder: Int = 0
+)
+
+/**
+ * Payment account / wallet (Cash, UPI/Bank, Card, or custom).
+ * Current balance is NEVER stored — always computed from openingBalancePaise,
+ * active inflows, expenses paid from this account, and internal transfers.
+ */
+@Serializable
+@Entity(
+    tableName = "accounts",
+    indices = [
+        Index(value = ["name"], unique = true)
+    ]
+)
+data class AccountEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(collate = ColumnInfo.NOCASE) val name: String,
+    val type: String = AccountTypes.UPI_BANK,
+    val openingBalancePaise: Long = 0L,
+    val iconKey: String = "account_balance",
+    val colorArgb: Long = 0xFF0A7B52L,
+    val isDefault: Boolean = false,
+    val isArchived: Boolean = false,
+    val sortOrder: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Internal transfer between two user accounts (e.g., ATM withdrawal from UPI/Bank to Cash).
+ * Never counted as an expense or money received.
+ */
+@Serializable
+@Entity(
+    tableName = "account_transfers",
+    foreignKeys = [
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["fromAccountId"],
+            onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["toAccountId"],
+            onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [
+        Index(value = ["fromAccountId"]),
+        Index(value = ["toAccountId"]),
+        Index(value = ["timestampMillis"]),
+        Index(value = ["isDeleted"])
+    ]
+)
+data class AccountTransferEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val fromAccountId: Long,
+    val toAccountId: Long,
+    val amountPaise: Long,
+    val timestampMillis: Long,
+    val note: String = "",
+    val isDeleted: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Personal savings goal with animated progress ring.
+ */
+@Serializable
+@Entity(
+    tableName = "savings_goals",
+    indices = [
+        Index(value = ["isCompleted"]),
+        Index(value = ["targetMonthKey"])
+    ]
+)
+data class SavingsGoalEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val title: String,
+    val targetPaise: Long,
+    val savedPaise: Long = 0L,
+    val targetMonthKey: String? = null,
+    val iconKey: String = "savings",
+    val colorArgb: Long = 0xFF0A7B52L,
+    val isCompleted: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 /**
@@ -29,7 +122,7 @@ data class PersonEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val name: String,
     val phoneNote: String = "",
-    val avatarColorArgb: Long = 0xFF0B6E4FL,
+    val avatarColorArgb: Long = 0xFF0A7B52L,
     val isArchived: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )
@@ -60,7 +153,8 @@ data class PersonEntity(
         Index(value = ["categoryId"]),
         Index(value = ["paidByPersonId"]),
         Index(value = ["timestampMillis"]),
-        Index(value = ["isDeleted"])
+        Index(value = ["isDeleted"]),
+        Index(value = ["accountId"])
     ]
 )
 data class TransactionEntity(
@@ -75,7 +169,8 @@ data class TransactionEntity(
     val paidByPersonId: Long? = null,
     val isDeleted: Boolean = false,
     val deletedAt: Long? = null,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val accountId: Long? = null
 )
 
 @Serializable
@@ -161,7 +256,7 @@ data class LedgerEntryEntity(
         )
     ],
     indices = [
-        Index(value = ["yearMonth", "categoryId"]),
+        Index(value = ["yearMonth", "categoryId"], unique = true),
         Index(value = ["categoryId"])
     ]
 )
@@ -197,7 +292,8 @@ data class TransactionWithCategory(
     val isShared: Boolean,
     val paidByPersonId: Long?,
     val paidByPersonName: String?,
-    val isDeleted: Boolean
+    val isDeleted: Boolean,
+    val accountId: Long? = null
 )
 
 /**
@@ -210,7 +306,8 @@ data class TransactionWithCategory(
     indices = [
         Index(value = ["timestampMillis"]),
         Index(value = ["source"]),
-        Index(value = ["isDeleted"])
+        Index(value = ["isDeleted"]),
+        Index(value = ["accountId"])
     ]
 )
 data class MoneyReceivedEntity(
@@ -223,7 +320,8 @@ data class MoneyReceivedEntity(
     val recurringRuleId: Long? = null,
     val isDeleted: Boolean = false,
     val deletedAt: Long? = null,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val accountId: Long? = null
 )
 
 /**
@@ -256,4 +354,3 @@ data class RecurringRuleEntity(
     val lastTriggeredMillis: Long? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
-

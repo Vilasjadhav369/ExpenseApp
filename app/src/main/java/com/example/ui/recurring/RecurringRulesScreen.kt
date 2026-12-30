@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -121,6 +122,7 @@ fun RecurringRulesScreen(
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Expenses, 1 = Allowances
     var showEditorForRule by remember { mutableStateOf<RecurringRuleEntity?>(null) }
     var showNewEditor by remember { mutableStateOf(false) }
+    var rulePendingDelete by remember { mutableStateOf<RecurringRuleEntity?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -167,6 +169,34 @@ fun RecurringRulesScreen(
                 )
                 showNewEditor = false
                 showEditorForRule = null
+            }
+        )
+    }
+
+    rulePendingDelete?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { rulePendingDelete = null },
+            title = { Text("Delete reminder?") },
+            text = { Text("Remove \"${pending.title}\" from your recurring schedule? Already logged entries stay intact.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        rulePendingDelete = null
+                        onDeleteRule(pending.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("recurring_delete_confirm_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { rulePendingDelete = null }) {
+                    Text("Cancel")
+                }
             }
         )
     }
@@ -329,7 +359,7 @@ fun RecurringRulesScreen(
                             },
                             onSkip = { onSkipRule(item.entity.id, item.entity.title) },
                             onEditRule = { showEditorForRule = item.entity },
-                            onDeleteRule = { onDeleteRule(item.entity.id) }
+                            onDeleteRule = { rulePendingDelete = item.entity }
                         )
                     }
                 }

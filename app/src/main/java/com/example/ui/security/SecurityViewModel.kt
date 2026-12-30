@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.repository.PreferencesRepository
 import com.example.security.PinManager
 import com.example.security.PinVerifyResult
+import com.example.security.RecoveryVerifyResult
+import com.example.security.VaultHealthState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -36,10 +38,12 @@ data class SecurityUiState(
     val errorMessage: String? = null,
     val errorNonce: Int = 0,
     val lockoutRemainingSeconds: Int = 0,
+    val recoveryLockoutRemainingSeconds: Int = 0,
     val biometricEnabled: Boolean = false,
     val expectedPinLength: Int = 4,
     val isChangePinFlow: Boolean = false,
-    val isBusy: Boolean = false
+    val isBusy: Boolean = false,
+    val vaultHealth: VaultHealthState = VaultHealthState.Healthy
 )
 
 class SecurityViewModel(
@@ -52,6 +56,7 @@ class SecurityViewModel(
 
     private var lastBackgroundMillis: Long = 0L
     private var lockoutTickerJob: Job? = null
+    private var recoveryLockoutTickerJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -60,15 +65,25 @@ class SecurityViewModel(
             }
         }
         refreshLockoutTickerIfNeeded()
+        refreshRecoveryLockoutTickerIfNeeded()
     }
 
     private fun initialState(): SecurityUiState {
+        val health = pinManager.vaultHealth
         val configured = pinManager.isPinConfigured()
         val lockoutSec = ((pinManager.getRemainingLockoutMillis() + 999L) / 1000L).toInt()
+        val recoveryLockoutSec = ((pinManager.getRemainingRecoveryLockoutMillis() + 999L) / 1000L).toInt()
+        val startStage = when {
+            health is VaultHealthState.Degraded -> SecurityStage.LOCKED
+            configured -> SecurityStage.LOCKED
+            else -> SecurityStage.SETUP_CREATE_PIN
+        }
         return SecurityUiState(
-            stage = if (configured) SecurityStage.LOCKED else SecurityStage.SETUP_CREATE_PIN,
+            stage = startStage,
             lockoutRemainingSeconds = lockoutSec,
-            expectedPinLength = pinManager.getPinLength()
+            recoveryLockoutRemainingSeconds = recoveryLockoutSec,
+            expectedPinLength = pinManager.getPinLength(),
+            vaultHealth = health
         )
     }
 
@@ -100,13 +115,29 @@ class SecurityViewModel(
                 stage = SecurityStage.LOCKED,
                 enteredPin = "",
                 errorMessage = null,
-                expectedPinLength = pinManager.getPinLength()
+                expectedPinLength = pinManager.getPinLength(),
+                vaultHealth = pinManager.vaultHealth
             )
         }
         refreshLockoutTickerIfNeeded()
     }
 
+    fun continueDespiteVaultError() {
+        if (pinManager.vaultHealth is VaultHealthState.Degraded) {
+            _uiState.update {
+                it.copy(
+                    stage = SecurityStage.UNLOCKED,
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
     fun startChangePinFlow() {
+        if (!pinManager.isVaultHealthy) {
+            triggerError("Secure credential storage is unavailable. Cannot change PIN right now.")
+            return
+        }
         _uiState.update {
             it.copy(
                 stage = SecurityStage.SETUP_CREATE_PIN,
@@ -135,6 +166,7 @@ class SecurityViewModel(
     fun onPinDigit(digit: Char) {
         val state = _uiState.value
         if (state.isBusy) return
+        if (!pinManager.isVaultHealthy) return
         if (state.stage == SecurityStage.LOCKED && state.lockoutRemainingSeconds > 0) return
         if (state.enteredPin.length >= PinManager.MAX_PIN_LENGTH) return
 
@@ -156,6 +188,10 @@ class SecurityViewModel(
     fun onSubmitSetupPin() {
         val state = _uiState.value
         if (state.isBusy) return
+        if (!pinManager.isVaultHealthy) {
+            triggerError("Secure credential storage is unavailable.")
+            return
+        }
         when (state.stage) {
             SecurityStage.SETUP_CREATE_PIN -> {
                 if (state.enteredPin.length !in PinManager.MIN_PIN_LENGTH..PinManager.MAX_PIN_LENGTH) {
@@ -189,33 +225,48 @@ class SecurityViewModel(
                 val isChangeFlow = state.isChangePinFlow
                 _uiState.update { it.copy(isBusy = true, errorMessage = null) }
                 viewModelScope.launch {
-                    if (isChangeFlow) {
-                        withContext(Dispatchers.Default) { pinManager.updatePin(confirmedPin) }
+                    runCatching {
+                        if (isChangeFlow) {
+                            withContext(Dispatchers.Default) { pinManager.updatePin(confirmedPin) }
+                            null
+                        } else {
+                            withContext(Dispatchers.Default) {
+                                pinManager.setupPinAndGenerateRecovery(confirmedPin)
+                            }
+                        }
+                    }.onSuccess { generatedCode ->
+                        if (generatedCode == null) {
+                            _uiState.update {
+                                it.copy(
+                                    stage = SecurityStage.UNLOCKED,
+                                    enteredPin = "",
+                                    firstPinDraft = "",
+                                    expectedPinLength = confirmedPin.length,
+                                    errorMessage = null,
+                                    isChangePinFlow = false,
+                                    isBusy = false
+                                )
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    stage = SecurityStage.SETUP_SHOW_RECOVERY,
+                                    enteredPin = "",
+                                    firstPinDraft = "",
+                                    generatedRecoveryCode = generatedCode,
+                                    recoverySavedConfirmed = false,
+                                    expectedPinLength = confirmedPin.length,
+                                    errorMessage = null,
+                                    isBusy = false
+                                )
+                            }
+                        }
+                    }.onFailure { err ->
                         _uiState.update {
                             it.copy(
-                                stage = SecurityStage.UNLOCKED,
-                                enteredPin = "",
-                                firstPinDraft = "",
-                                expectedPinLength = confirmedPin.length,
-                                errorMessage = null,
-                                isChangePinFlow = false,
-                                isBusy = false
-                            )
-                        }
-                    } else {
-                        val code = withContext(Dispatchers.Default) {
-                            pinManager.setupPinAndGenerateRecovery(confirmedPin)
-                        }
-                        _uiState.update {
-                            it.copy(
-                                stage = SecurityStage.SETUP_SHOW_RECOVERY,
-                                enteredPin = "",
-                                firstPinDraft = "",
-                                generatedRecoveryCode = code,
-                                recoverySavedConfirmed = false,
-                                expectedPinLength = confirmedPin.length,
-                                errorMessage = null,
-                                isBusy = false
+                                isBusy = false,
+                                errorMessage = err.message ?: "Failed to secure PIN.",
+                                errorNonce = it.errorNonce + 1
                             )
                         }
                     }
@@ -271,6 +322,7 @@ class SecurityViewModel(
                 errorMessage = null
             )
         }
+        refreshRecoveryLockoutTickerIfNeeded()
     }
 
     fun closeRecoveryInput() {
@@ -281,6 +333,7 @@ class SecurityViewModel(
                 errorMessage = null
             )
         }
+        refreshLockoutTickerIfNeeded()
     }
 
     fun onRecoveryInputChanged(text: String) {
@@ -289,32 +342,47 @@ class SecurityViewModel(
 
     fun verifyRecoveryCode() {
         val state = _uiState.value
-        if (state.isBusy) return
+        if (state.isBusy || state.recoveryLockoutRemainingSeconds > 0) return
         val input = state.recoveryInputText
         _uiState.update { it.copy(isBusy = true, errorMessage = null) }
         viewModelScope.launch {
-            val matched = withContext(Dispatchers.Default) {
-                pinManager.verifyRecoveryCode(input)
-            }
-            if (matched) {
-                _uiState.update {
-                    it.copy(
-                        stage = SecurityStage.SETUP_CREATE_PIN,
-                        enteredPin = "",
-                        firstPinDraft = "",
-                        recoveryInputText = "",
-                        errorMessage = null,
-                        isChangePinFlow = false,
-                        isBusy = false
-                    )
+            when (val result = withContext(Dispatchers.Default) {
+                pinManager.verifyRecoveryCodeWithThrottle(input)
+            }) {
+                is RecoveryVerifyResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            stage = SecurityStage.SETUP_CREATE_PIN,
+                            enteredPin = "",
+                            firstPinDraft = "",
+                            recoveryInputText = "",
+                            errorMessage = null,
+                            recoveryLockoutRemainingSeconds = 0,
+                            isChangePinFlow = false,
+                            isBusy = false
+                        )
+                    }
                 }
-            } else {
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        errorMessage = "Invalid recovery code. Check each letter and try again.",
-                        errorNonce = it.errorNonce + 1
-                    )
+                is RecoveryVerifyResult.InvalidCode -> {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            errorMessage = "Invalid recovery code. ${result.attemptsRemainingBeforeLockout} attempts left before cooldown.",
+                            errorNonce = it.errorNonce + 1
+                        )
+                    }
+                }
+                is RecoveryVerifyResult.LockedOut -> {
+                    val seconds = ((result.remainingMillis + 999L) / 1000L).toInt()
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            recoveryLockoutRemainingSeconds = seconds,
+                            errorMessage = "Too many invalid recovery attempts. Try again in ${seconds}s.",
+                            errorNonce = it.errorNonce + 1
+                        )
+                    }
+                    refreshRecoveryLockoutTickerIfNeeded()
                 }
             }
         }
@@ -389,6 +457,32 @@ class SecurityViewModel(
                     it.copy(
                         lockoutRemainingSeconds = sec,
                         errorMessage = "Too many incorrect attempts. Try again in ${sec}s."
+                    )
+                }
+                delay(500L)
+            }
+        }
+    }
+
+    private fun refreshRecoveryLockoutTickerIfNeeded() {
+        recoveryLockoutTickerJob?.cancel()
+        val remaining = pinManager.getRemainingRecoveryLockoutMillis()
+        if (remaining <= 0L) {
+            _uiState.update { it.copy(recoveryLockoutRemainingSeconds = 0) }
+            return
+        }
+        recoveryLockoutTickerJob = viewModelScope.launch {
+            while (true) {
+                val remMs = pinManager.getRemainingRecoveryLockoutMillis()
+                if (remMs <= 0L) {
+                    _uiState.update { it.copy(recoveryLockoutRemainingSeconds = 0, errorMessage = null) }
+                    break
+                }
+                val sec = ((remMs + 999L) / 1000L).toInt()
+                _uiState.update {
+                    it.copy(
+                        recoveryLockoutRemainingSeconds = sec,
+                        errorMessage = "Too many invalid recovery attempts. Try again in ${sec}s."
                     )
                 }
                 delay(500L)

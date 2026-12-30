@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import android.content.Intent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -23,6 +24,8 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
@@ -88,6 +91,7 @@ fun PersonDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val ledgerColors = LocalLedgerColors.current
+    val context = LocalContext.current
     var dialogMode by remember { mutableStateOf(LedgerDialogMode.NONE) }
 
     if (dialogMode != LedgerDialogMode.NONE) {
@@ -116,6 +120,29 @@ fun PersonDetailScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("person_detail_back")) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    if (state.currentBalancePaise != 0L) {
+                        IconButton(
+                            onClick = {
+                                val personName = state.person?.name ?: "there"
+                                val absFormatted = MoneyFormatter.formatPaise(abs(state.currentBalancePaise), trimZeroPaise = true)
+                                val msg = if (state.currentBalancePaise > 0L) {
+                                    "Hi $personName, quick friendly reminder — pending amount on RupeeLedger is $absFormatted whenever you're free. Thanks!"
+                                } else {
+                                    "Hi $personName, noting that I owe you $absFormatted on RupeeLedger — will settle soon!"
+                                }
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, msg)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Send reminder via WhatsApp or Messages"))
+                            },
+                            modifier = Modifier.testTag("person_detail_share_reminder")
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = "Share settle reminder")
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(

@@ -1,16 +1,20 @@
 package com.example.ui.theme
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 @Immutable
@@ -30,7 +34,8 @@ data class LedgerSemanticColors(
     val heroGlassSurface: Color = HeroGlassSurface,
     val heroGlassBorder: Color = HeroGlassBorder,
     val heroPositive: Color = HeroPositiveMint,
-    val heroNegative: Color = HeroNegativeCoral
+    val heroNegative: Color = HeroNegativeCoral,
+    val heroChipGold: Color = HeroChipGold
 )
 
 val LocalLedgerColors = staticCompositionLocalOf {
@@ -105,11 +110,12 @@ private val DarkColorScheme = darkColorScheme(
     onErrorContainer = OnCrimsonContainerDark
 )
 
+// Unified 4dp grid corner system: 20dp cards, 24dp hero/sheet
 val RupeeLedgerShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(22.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(24.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
@@ -119,7 +125,8 @@ enum class AppThemeMode {
 
 @Composable
 fun RupeeLedgerTheme(
-    themeMode: AppThemeMode = AppThemeMode.LIGHT,
+    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themeMode) {
@@ -128,7 +135,18 @@ fun RupeeLedgerTheme(
         AppThemeMode.DARK -> true
     }
 
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+    val context = LocalContext.current
+    val useDynamic = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val colorScheme = when {
+        useDynamic && darkTheme -> dynamicDarkColorScheme(context).copy(
+            background = PaperBackgroundDark,
+            surface = SurfaceCardDark
+        )
+        useDynamic -> dynamicLightColorScheme(context)
+        darkTheme -> DarkColorScheme
+        else -> LightColorScheme
+    }
+
     val semanticColors = if (darkTheme) {
         LedgerSemanticColors(
             owesMe = LedgerPositiveDark,

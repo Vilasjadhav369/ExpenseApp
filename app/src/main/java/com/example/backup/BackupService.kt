@@ -1,11 +1,14 @@
 package com.example.backup
 
+import com.example.data.db.AccountEntity
+import com.example.data.db.AccountTransferEntity
 import com.example.data.db.BudgetEntity
 import com.example.data.db.CategoryEntity
 import com.example.data.db.LedgerEntryEntity
 import com.example.data.db.MoneyReceivedEntity
 import com.example.data.db.PersonEntity
 import com.example.data.db.RecurringRuleEntity
+import com.example.data.db.SavingsGoalEntity
 import com.example.data.db.SplitEntity
 import com.example.data.db.TransactionEntity
 import com.example.data.repository.DatabaseSnapshot
@@ -21,7 +24,7 @@ import java.util.Locale
 
 @Serializable
 data class BackupPayload(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val exportedAtMillis: Long,
     val categories: List<CategoryEntity>,
     val people: List<PersonEntity>,
@@ -30,7 +33,15 @@ data class BackupPayload(
     val ledgerEntries: List<LedgerEntryEntity>,
     val budgets: List<BudgetEntity>,
     val moneyReceived: List<MoneyReceivedEntity> = emptyList(),
-    val recurringRules: List<RecurringRuleEntity> = emptyList()
+    val recurringRules: List<RecurringRuleEntity> = emptyList(),
+    val accounts: List<AccountEntity> = emptyList(),
+    val accountTransfers: List<AccountTransferEntity> = emptyList(),
+    val savingsGoals: List<SavingsGoalEntity> = emptyList()
+)
+
+data class ValidatedBackup(
+    val payload: BackupPayload,
+    val summary: BackupImportSummary
 )
 
 class BackupService(
@@ -44,7 +55,7 @@ class BackupService(
     suspend fun exportEncryptedJson(password: String): String {
         val snapshot = repository.exportSnapshot()
         val payload = BackupPayload(
-            schemaVersion = 2,
+            schemaVersion = 3,
             exportedAtMillis = System.currentTimeMillis(),
             categories = snapshot.categories,
             people = snapshot.people,
@@ -53,37 +64,55 @@ class BackupService(
             ledgerEntries = snapshot.ledgerEntries,
             budgets = snapshot.budgets,
             moneyReceived = snapshot.moneyReceived,
-            recurringRules = snapshot.recurringRules
+            recurringRules = snapshot.recurringRules,
+            accounts = snapshot.accounts,
+            accountTransfers = snapshot.accountTransfers,
+            savingsGoals = snapshot.savingsGoals
         )
         val rawJson = json.encodeToString(payload)
         return AesGcmBackupCrypto.encrypt(rawJson, password)
     }
 
-    suspend fun importEncryptedJson(encryptedJson: String, password: String): BackupPayload {
+    /**
+     * Decrypts and semantically validates a backup without modifying any database table.
+     * Used to render the two-step import confirmation summary sheet.
+     */
+    fun decryptAndValidate(encryptedJson: String, password: String): ValidatedBackup {
         val rawJson = AesGcmBackupCrypto.decrypt(encryptedJson, password)
         val payload = try {
             json.decodeFromString<BackupPayload>(rawJson)
         } catch (e: Exception) {
             throw BackupDecryptionException("Backup payload is malformed.", e)
         }
+        val summary = BackupValidator.validateAndSummarize(payload)
+        return ValidatedBackup(payload = payload, summary = summary)
+    }
 
-        if (payload.schemaVersion !in 1..2) {
-            throw BackupDecryptionException("Unsupported backup schema version ${payload.schemaVersion}.")
+    /**
+     * Captures a pre-import safety snapshot of existing data before atomically applying
+     * a validated backup payload. Returns the pre-import snapshot for instant Undo/Rollback.
+     */
+    suspend fun applyValidatedBackupWithSnapshot(payload: BackupPayload): DatabaseSnapshot {
+        BackupValidator.validateAndSummarize(payload)
+        val previousSnapshot = repository.exportSnapshot()
+        try {
+            repository.replaceAllData(payload.toSnapshot())
+        } catch (e: Exception) {
+            // Best-effort safety restore if database replacement failed unexpectedly
+            runCatching { repository.replaceAllData(previousSnapshot) }
+            throw e
         }
+        return previousSnapshot
+    }
 
-        repository.replaceAllData(
-            DatabaseSnapshot(
-                categories = payload.categories,
-                people = payload.people,
-                transactions = payload.transactions,
-                splits = payload.splits,
-                ledgerEntries = payload.ledgerEntries,
-                budgets = payload.budgets,
-                moneyReceived = payload.moneyReceived,
-                recurringRules = payload.recurringRules
-            )
-        )
-        return payload
+    suspend fun restoreSnapshot(snapshot: DatabaseSnapshot) {
+        repository.replaceAllData(snapshot)
+    }
+
+    suspend fun importEncryptedJson(encryptedJson: String, password: String): BackupPayload {
+        val validated = decryptAndValidate(encryptedJson, password)
+        applyValidatedBackupWithSnapshot(validated.payload)
+        return validated.payload
     }
 
     suspend fun exportTransactionsCsv(): String {
@@ -147,12 +176,41 @@ class BackupService(
         return sb.toString()
     }
 
-    private fun escapeCsvField(value: String): String {
-        val needsQuotes = value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r')
-        return if (needsQuotes) {
-            "\"${value.replace("\"", "\"\"")}\""
-        } else {
-            value
+    private fun BackupPayload.toSnapshot(): DatabaseSnapshot = DatabaseSnapshot(
+        categories = categories,
+        people = people,
+        transactions = transactions,
+        splits = splits,
+        ledgerEntries = ledgerEntries,
+        budgets = budgets,
+        moneyReceived = moneyReceived,
+        recurringRules = recurringRules,
+        accounts = accounts,
+        accountTransfers = accountTransfers,
+        savingsGoals = savingsGoals
+    )
+
+    companion object {
+        /**
+         * Neutralizes spreadsheet formula injection (leading =, +, -, @, tab, CR)
+         * and properly escapes RFC 4180 CSV quotes/commas/newlines.
+         */
+        fun escapeCsvField(value: String): String {
+            val firstChar = value.firstOrNull()
+            val neutralized = if (firstChar != null && firstChar in charArrayOf('=', '+', '-', '@', '\t', '\r')) {
+                "'$value"
+            } else {
+                value
+            }
+            val needsQuotes = neutralized.contains(',') ||
+                neutralized.contains('"') ||
+                neutralized.contains('\n') ||
+                neutralized.contains('\r')
+            return if (needsQuotes) {
+                "\"${neutralized.replace("\"", "\"\"")}\""
+            } else {
+                neutralized
+            }
         }
     }
 }

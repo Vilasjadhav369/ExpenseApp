@@ -38,3 +38,13 @@ data object BudgetsRoute
 
 @Serializable
 data object SettingsRoute
+
+@Serializable
+data object GlobalSearchRoute
+
+@Serializable
+data object WalletsRoute
+
+@Serializable
+data object DataHealthRoute
+

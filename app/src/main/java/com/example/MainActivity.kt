@@ -4,6 +4,11 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,11 +37,16 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -51,12 +61,16 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.example.backup.BudgetAlertWorker
+import com.example.data.repository.AppPreferences
 import com.example.di.AppContainer
 import com.example.security.BiometricHelper
 import com.example.ui.budgets.BudgetsReportsScreen
 import com.example.ui.budgets.BudgetsReportsViewModel
+import com.example.ui.components.BrandedSplashOverlay
 import com.example.ui.expenses.AddEditExpenseScreen
 import com.example.ui.expenses.AddEditExpenseViewModel
+import com.example.ui.expenses.AddExpenseBottomSheet
 import com.example.ui.expenses.ExpensesScreen
 import com.example.ui.expenses.ExpensesViewModel
 import com.example.ui.home.HomeScreen
@@ -68,27 +82,40 @@ import com.example.ui.income.MoneyReceivedViewModel
 import com.example.ui.navigation.AddEditExpenseRoute
 import com.example.ui.navigation.AddEditMoneyReceivedRoute
 import com.example.ui.navigation.BudgetsRoute
+import com.example.ui.navigation.DataHealthRoute
 import com.example.ui.navigation.ExpensesRoute
+import com.example.ui.navigation.GlobalSearchRoute
 import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.MoneyReceivedRoute
 import com.example.ui.navigation.PeopleRoute
 import com.example.ui.navigation.PersonDetailRoute
 import com.example.ui.navigation.RecurringRulesRoute
 import com.example.ui.navigation.SettingsRoute
+import com.example.ui.navigation.WalletsRoute
+import com.example.ui.onboarding.OnboardingScreen
 import com.example.ui.people.PeopleScreen
 import com.example.ui.people.PeopleViewModel
 import com.example.ui.people.PersonDetailScreen
 import com.example.ui.people.PersonDetailViewModel
 import com.example.ui.recurring.RecurringRulesScreen
 import com.example.ui.recurring.RecurringRulesViewModel
+import com.example.ui.search.GlobalSearchScreen
 import com.example.ui.security.SecurityGateScreen
 import com.example.ui.security.SecurityStage
 import com.example.ui.security.SecurityViewModel
-import androidx.compose.material3.VerticalDivider
+import com.example.ui.settings.DataHealthScreen
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.theme.LocalLedgerColors
 import com.example.ui.theme.RupeeLedgerTheme
+import com.example.ui.wallets.WalletsScreen
+import com.example.ui.wallets.WalletsViewModel
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeChild
+import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
 
@@ -98,19 +125,22 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val container = (application as RupeeLedgerApp).container
+        val app = application as RupeeLedgerApp
+        val container = app.container
         securityViewModel = ViewModelProvider(
             this,
             SecurityViewModel.Factory(container.pinManager, container.preferencesRepository)
         )[SecurityViewModel::class.java]
 
         val biometricAvailable = BiometricHelper.isBiometricAvailable(this)
+        BudgetAlertWorker.schedulePeriodic(applicationContext)
 
         setContent {
             val prefs by container.preferencesRepository.preferencesFlow.collectAsStateWithLifecycle(
-                initialValue = com.example.data.repository.AppPreferences()
+                initialValue = AppPreferences()
             )
             val securityState by securityViewModel.uiState.collectAsStateWithLifecycle()
+            var showSplash by remember { mutableStateOf(true) }
 
             LaunchedEffect(prefs.screenPrivacyEnabled) {
                 if (prefs.screenPrivacyEnabled) {
@@ -120,51 +150,95 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            RupeeLedgerTheme(themeMode = prefs.themeMode) {
-                if (securityState.stage != SecurityStage.UNLOCKED) {
-                    // Auto-trigger biometric prompt once when landing on LOCKED with biometrics enabled
-                    LaunchedEffect(securityState.stage, securityState.biometricEnabled) {
-                        if (securityState.stage == SecurityStage.LOCKED &&
-                            securityState.biometricEnabled &&
-                            biometricAvailable &&
-                            securityState.lockoutRemainingSeconds == 0
-                        ) {
-                            BiometricHelper.showPrompt(
-                                activity = this@MainActivity,
-                                onSuccess = securityViewModel::onBiometricSuccess,
-                                onError = securityViewModel::onBiometricError
+            RupeeLedgerTheme(
+                themeMode = prefs.themeMode,
+                dynamicColor = prefs.dynamicColorEnabled
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when {
+                        securityState.stage == SecurityStage.LOCKED ||
+                            securityState.stage == SecurityStage.RECOVERY_INPUT ||
+                            securityState.isChangePinFlow -> {
+                            LaunchedEffect(securityState.stage, securityState.biometricEnabled) {
+                                if (securityState.stage == SecurityStage.LOCKED &&
+                                    securityState.biometricEnabled &&
+                                    biometricAvailable &&
+                                    securityState.lockoutRemainingSeconds == 0
+                                ) {
+                                    BiometricHelper.showPrompt(
+                                        activity = this@MainActivity,
+                                        onSuccess = securityViewModel::onBiometricSuccess,
+                                        onError = securityViewModel::onBiometricError
+                                    )
+                                }
+                            }
+
+                            SecurityGateScreen(
+                                state = securityState,
+                                biometricAvailable = biometricAvailable,
+                                onDigit = securityViewModel::onPinDigit,
+                                onBackspace = securityViewModel::onPinBackspace,
+                                onSubmitPin = securityViewModel::onSubmitSetupPin,
+                                onToggleRecoverySaved = securityViewModel::toggleRecoverySaved,
+                                onCompleteRecoveryStep = securityViewModel::completeRecoveryStep,
+                                onTriggerBiometric = {
+                                    BiometricHelper.showPrompt(
+                                        activity = this@MainActivity,
+                                        onSuccess = securityViewModel::onBiometricSuccess,
+                                        onError = securityViewModel::onBiometricError
+                                    )
+                                },
+                                onOpenRecoveryInput = securityViewModel::openRecoveryInput,
+                                onCloseRecoveryInput = securityViewModel::closeRecoveryInput,
+                                onRecoveryInputChanged = securityViewModel::onRecoveryInputChanged,
+                                onVerifyRecoveryCode = securityViewModel::verifyRecoveryCode,
+                                onCancelChangePin = securityViewModel::cancelChangePinFlow,
+                                onContinueDespiteVaultError = securityViewModel::continueDespiteVaultError
+                            )
+                        }
+
+                        !prefs.onboardingCompleted && !container.pinManager.isPinConfigured() -> {
+                            OnboardingScreen(
+                                repository = container.ledgerRepository,
+                                preferencesRepository = container.preferencesRepository,
+                                onRequestPinSetup = securityViewModel::startChangePinFlow,
+                                onFinish = {}
+                            )
+                        }
+
+                        securityState.stage != SecurityStage.UNLOCKED -> {
+                            SecurityGateScreen(
+                                state = securityState,
+                                biometricAvailable = biometricAvailable,
+                                onDigit = securityViewModel::onPinDigit,
+                                onBackspace = securityViewModel::onPinBackspace,
+                                onSubmitPin = securityViewModel::onSubmitSetupPin,
+                                onToggleRecoverySaved = securityViewModel::toggleRecoverySaved,
+                                onCompleteRecoveryStep = securityViewModel::completeRecoveryStep,
+                                onTriggerBiometric = {},
+                                onOpenRecoveryInput = securityViewModel::openRecoveryInput,
+                                onCloseRecoveryInput = securityViewModel::closeRecoveryInput,
+                                onRecoveryInputChanged = securityViewModel::onRecoveryInputChanged,
+                                onVerifyRecoveryCode = securityViewModel::verifyRecoveryCode,
+                                onCancelChangePin = securityViewModel::cancelChangePinFlow,
+                                onContinueDespiteVaultError = securityViewModel::continueDespiteVaultError
+                            )
+                        }
+
+                        else -> {
+                            RupeeLedgerAppShell(
+                                app = app,
+                                container = container,
+                                biometricAvailable = biometricAvailable,
+                                onChangePin = securityViewModel::startChangePinFlow,
+                                onLockNow = securityViewModel::lockNow
                             )
                         }
                     }
 
-                    SecurityGateScreen(
-                        state = securityState,
-                        biometricAvailable = biometricAvailable,
-                        onDigit = securityViewModel::onPinDigit,
-                        onBackspace = securityViewModel::onPinBackspace,
-                        onSubmitPin = securityViewModel::onSubmitSetupPin,
-                        onToggleRecoverySaved = securityViewModel::toggleRecoverySaved,
-                        onCompleteRecoveryStep = securityViewModel::completeRecoveryStep,
-                        onTriggerBiometric = {
-                            BiometricHelper.showPrompt(
-                                activity = this@MainActivity,
-                                onSuccess = securityViewModel::onBiometricSuccess,
-                                onError = securityViewModel::onBiometricError
-                            )
-                        },
-                        onOpenRecoveryInput = securityViewModel::openRecoveryInput,
-                        onCloseRecoveryInput = securityViewModel::closeRecoveryInput,
-                        onRecoveryInputChanged = securityViewModel::onRecoveryInputChanged,
-                        onVerifyRecoveryCode = securityViewModel::verifyRecoveryCode,
-                        onCancelChangePin = securityViewModel::cancelChangePinFlow
-                    )
-                } else {
-                    RupeeLedgerAppShell(
-                        container = container,
-                        biometricAvailable = biometricAvailable,
-                        onChangePin = securityViewModel::startChangePinFlow,
-                        onLockNow = securityViewModel::lockNow
-                    )
+                    if (showSplash) {
+                        BrandedSplashOverlay(onFinished = { showSplash = false })
+                    }
                 }
             }
         }
@@ -195,6 +269,7 @@ private data class TopLevelNavItem(
 
 @Composable
 private fun RupeeLedgerAppShell(
+    app: RupeeLedgerApp,
     container: AppContainer,
     biometricAvailable: Boolean,
     onChangePin: () -> Unit,
@@ -203,6 +278,9 @@ private fun RupeeLedgerAppShell(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = backStackEntry?.destination
+    val scope = rememberCoroutineScope()
+    val hazeState = remember { HazeState() }
+    var showQuickAddSheet by remember { mutableStateOf(false) }
 
     val topLevelItems = remember {
         listOf(
@@ -227,6 +305,22 @@ private fun RupeeLedgerAppShell(
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    if (showQuickAddSheet) {
+        AddExpenseBottomSheet(
+            repository = container.ledgerRepository,
+            preferencesRepository = container.preferencesRepository,
+            onDismiss = { showQuickAddSheet = false },
+            onOpenFullEditor = { _, _ ->
+                navController.navigate(AddEditExpenseRoute())
+            },
+            onSavedExpense = { _, _ ->
+                scope.launch {
+                    BudgetAlertWorker.checkAndNotify(app.applicationContext, app)
+                }
+            }
+        )
     }
 
     val ledgerColors = LocalLedgerColors.current
@@ -284,8 +378,16 @@ private fun RupeeLedgerAppShell(
                 bottomBar = {
                     if (!useNavRail && isTopLevel) {
                         Surface(
-                            color = ledgerColors.frostedBarSurface,
-                            tonalElevation = 0.dp
+                            color = Color.Transparent,
+                            tonalElevation = 0.dp,
+                            modifier = Modifier.hazeChild(
+                                state = hazeState,
+                                style = HazeStyle(
+                                    backgroundColor = ledgerColors.frostedBarSurface,
+                                    tint = HazeTint(ledgerColors.frostedBarSurface.copy(alpha = 0.78f)),
+                                    blurRadius = 20.dp
+                                )
+                            )
                         ) {
                             Column {
                                 HorizontalDivider(
@@ -293,7 +395,7 @@ private fun RupeeLedgerAppShell(
                                     color = ledgerColors.subtleSeparator.copy(alpha = 0.75f)
                                 )
                                 NavigationBar(
-                                    containerColor = ledgerColors.frostedBarSurface,
+                                    containerColor = Color.Transparent,
                                     tonalElevation = 0.dp
                                 ) {
                                     topLevelItems.forEach { item ->
@@ -321,8 +423,13 @@ private fun RupeeLedgerAppShell(
                 NavHost(
                     navController = navController,
                     startDestination = HomeRoute,
+                    enterTransition = { fadeIn() + slideInHorizontally { it / 16 } },
+                    exitTransition = { fadeOut() },
+                    popEnterTransition = { fadeIn() },
+                    popExitTransition = { fadeOut() + slideOutHorizontally { it / 16 } },
                     modifier = Modifier
                         .fillMaxSize()
+                        .haze(state = hazeState)
                         .padding(innerPadding)
                 ) {
                     composable<HomeRoute> {
@@ -338,7 +445,7 @@ private fun RupeeLedgerAppShell(
                             onPreviousMonth = vm::previousMonth,
                             onNextMonth = vm::nextMonth,
                             onResetToCurrentMonth = vm::resetToCurrentMonth,
-                            onQuickAddExpense = { navController.navigate(AddEditExpenseRoute()) },
+                            onQuickAddExpense = { showQuickAddSheet = true },
                             onQuickAddReceived = { navController.navigate(AddEditMoneyReceivedRoute()) },
                             onOpenMoneyReceived = { navController.navigate(MoneyReceivedRoute) },
                             onOpenRecurringRules = { navController.navigate(RecurringRulesRoute) },
@@ -358,7 +465,11 @@ private fun RupeeLedgerAppShell(
                             onOpenSettings = { navController.navigate(SettingsRoute) },
                             onQuickRepeatExpense = { sourceId ->
                                 navController.navigate(AddEditExpenseRoute(repeatExpenseId = sourceId))
-                            }
+                            },
+                            onToggleBalanceHidden = vm::toggleBalanceHidden,
+                            onOpenSearch = { navController.navigate(GlobalSearchRoute) },
+                            onOpenWallets = { navController.navigate(WalletsRoute) },
+                            hazeState = hazeState
                         )
                     }
 
@@ -369,19 +480,55 @@ private fun RupeeLedgerAppShell(
                         val state by vm.uiState.collectAsStateWithLifecycle()
                         ExpensesScreen(
                             state = state,
-                            onAddExpense = { navController.navigate(AddEditExpenseRoute()) },
+                            onAddExpense = { showQuickAddSheet = true },
                             onEditExpense = { id -> navController.navigate(AddEditExpenseRoute(expenseId = id)) },
                             onSearchChange = vm::setSearchQuery,
                             onToggleCategory = vm::toggleCategoryFilter,
-                            onSetDateRange = vm::setDateRange,
-                            onSetAmountRange = vm::setAmountRange,
+                            onSelectDatePreset = vm::setDatePreset,
+                            onMinAmountTextChange = vm::setMinAmountText,
+                            onMaxAmountTextChange = vm::setMaxAmountText,
                             onSetSharedOnly = vm::setSharedOnly,
                             onClearFilters = vm::clearFilters,
                             onSoftDelete = vm::softDeleteExpense,
                             onRestore = vm::restoreExpense,
                             onAddCategory = vm::addCategory,
                             onUpdateCategory = vm::updateCategory,
-                            onToggleArchiveCategory = vm::toggleCategoryArchived
+                            onToggleArchiveCategory = vm::toggleCategoryArchived,
+                            onToggleCalendarView = vm::toggleCalendarView,
+                            onSelectCalendarDay = vm::selectCalendarDay,
+                            onPreviousCalendarMonth = vm::previousCalendarMonth,
+                            onNextCalendarMonth = vm::nextCalendarMonth,
+                            onDuplicateExpense = { id -> navController.navigate(AddEditExpenseRoute(repeatExpenseId = id)) }
+                        )
+                    }
+
+                    composable<GlobalSearchRoute> {
+                        GlobalSearchScreen(
+                            repository = container.ledgerRepository,
+                            preferencesRepository = container.preferencesRepository,
+                            onBack = { navController.popBackStack() },
+                            onOpenExpense = { id -> navController.navigate(AddEditExpenseRoute(expenseId = id)) },
+                            onOpenPerson = { id -> navController.navigate(PersonDetailRoute(id)) }
+                        )
+                    }
+
+                    composable<WalletsRoute> {
+                        val vm: WalletsViewModel = viewModel(
+                            factory = WalletsViewModel.Factory(container.ledgerRepository)
+                        )
+                        WalletsScreen(
+                            viewModel = vm,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<DataHealthRoute> {
+                        DataHealthScreen(
+                            repository = container.ledgerRepository,
+                            preferencesRepository = container.preferencesRepository,
+                            pinManager = container.pinManager,
+                            onBack = { navController.popBackStack() },
+                            onOpenSettingsBackup = { navController.popBackStack() }
                         )
                     }
 
@@ -539,7 +686,10 @@ private fun RupeeLedgerAppShell(
                             onSaveBudget = vm::saveBudget,
                             onInspectExpense = { id -> navController.navigate(AddEditExpenseRoute(expenseId = id)) },
                             onCopyFromPreviousMonth = vm::copyFromPreviousMonth,
-                            onClearFeedback = vm::clearFeedback
+                            onClearFeedback = vm::clearFeedback,
+                            onSaveSavingsGoal = vm::saveSavingsGoal,
+                            onContributeSavingsGoal = vm::contributeSavingsGoal,
+                            onDeleteSavingsGoal = vm::deleteSavingsGoal
                         )
                     }
 
@@ -566,15 +716,25 @@ private fun RupeeLedgerAppShell(
                             onDismissRecoveryDialog = vm::dismissRecoveryDialog,
                             onToggleBiometric = vm::setBiometricEnabled,
                             onToggleScreenPrivacy = vm::setScreenPrivacyEnabled,
+                            onToggleHideNotificationAmounts = vm::setHideNotificationAmounts,
                             onSelectAutoLockDelay = vm::setAutoLockDelay,
                             onSelectThemeMode = vm::setThemeMode,
                             onExportEncryptedBackup = vm::exportEncryptedBackupToUri,
-                            onImportEncryptedBackup = vm::importEncryptedBackupFromUri,
+                            onImportEncryptedBackup = vm::prepareEncryptedBackupImport,
+                            onConfirmPendingBackupImport = vm::confirmPendingBackupImport,
+                            onCancelPendingBackupImport = vm::cancelPendingBackupImport,
+                            onRestorePreImportSnapshot = vm::restorePreImportSnapshot,
                             onExportCsv = vm::exportCsvToUri,
                             onExportMoneyReceivedCsv = vm::exportMoneyReceivedCsvToUri,
                             onAutoBackupFolderSelected = vm::onAutoBackupFolderChosen,
                             onToggleWeeklyAutoBackup = vm::toggleWeeklyAutoBackup,
-                            onToggleAutoRolloverBudgets = vm::setAutoRolloverBudgetsEnabled
+                            onToggleAutoRolloverBudgets = vm::setAutoRolloverBudgetsEnabled,
+                            onToggleDynamicColor = vm::setDynamicColorEnabled,
+                            onToggleBudgetAlerts = vm::setBudgetAlertsEnabled,
+                            onToggleMonthEndSummary = vm::setMonthEndSummaryEnabled,
+                            onOpenWallets = { navController.navigate(WalletsRoute) },
+                            onOpenDataHealth = { navController.navigate(DataHealthRoute) },
+                            onReplayOnboarding = vm::replayOnboarding
                         )
                     }
                 }
